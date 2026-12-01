@@ -147,11 +147,20 @@ func TestRotate(t *testing.T) {
 			client := &fakeRotateClient{keys: keys, pageSize: 1}
 			s3 := &S3{Bucket: "onedump", Key: "backup/dump.sql"}
 
-			assert.NoError(t, s3.rotate(context.Background(), client, tt.keep, true))
+			assert.NoError(t, s3.rotate(context.Background(), client, tt.keep, true, "20240103000000-dump.sql.gz"))
 			assert.Equal(t, "backup"+sep, client.prefix)
 			assert.Equal(t, tt.deleted, client.deleted)
 		})
 	}
+
+	t.Run("dumps newer than the stored one are left alone", func(t *testing.T) {
+		withNewer := append([]string{k("backup", "99991231235959-dump.sql.gz")}, keys...)
+		client := &fakeRotateClient{keys: withNewer, pageSize: 10}
+		s3 := &S3{Bucket: "onedump", Key: "backup/dump.sql"}
+
+		assert.NoError(t, s3.rotate(context.Background(), client, 1, true, "20240103000000-dump.sql.gz"))
+		assert.Equal(t, []string{k("backup", "20240102000000-dump.sql.gz"), k("backup", "20240101000000-dump.sql.gz")}, client.deleted)
+	})
 
 	t.Run("dumps beyond the first page are rotated", func(t *testing.T) {
 		var many []string
@@ -162,7 +171,7 @@ func TestRotate(t *testing.T) {
 		client := &fakeRotateClient{keys: many, pageSize: 10}
 		s3 := &S3{Bucket: "onedump", Key: "backup/dump.sql"}
 
-		assert.NoError(t, s3.rotate(context.Background(), client, 20, true))
+		assert.NoError(t, s3.rotate(context.Background(), client, 20, true, "20240125000000-dump.sql.gz"))
 		assert.Len(t, client.deleted, 5)
 		assert.Equal(t, k("backup", "20240105000000-dump.sql.gz"), client.deleted[0])
 		assert.Equal(t, k("backup", "20240101000000-dump.sql.gz"), client.deleted[4])
@@ -176,7 +185,7 @@ func TestRotate(t *testing.T) {
 			client := &fakeRotateClient{keys: []string{saved}, pageSize: 10}
 			s3 := &S3{Bucket: "onedump", Key: key}
 
-			assert.NoError(t, s3.rotate(context.Background(), client, 1, true))
+			assert.NoError(t, s3.rotate(context.Background(), client, 1, true, filepath.Base(saved)))
 			assert.Equal(t, dir, client.prefix, key)
 			assert.Empty(t, client.deleted, key)
 		}
@@ -189,7 +198,7 @@ func TestRotate(t *testing.T) {
 		client := &fakeRotateClient{keys: []string{old, newest}, pageSize: 10}
 		s3 := &S3{Bucket: "onedump", Key: "backup" + sep}
 
-		assert.NoError(t, s3.rotate(context.Background(), client, 1, false))
+		assert.NoError(t, s3.rotate(context.Background(), client, 1, false, "20240102000000-"))
 		assert.Equal(t, []string{old}, client.deleted)
 	})
 }

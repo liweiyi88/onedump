@@ -129,7 +129,7 @@ func (handler *JobHandler) save() error {
 		// errCh is only closed after the dump and all saves have finished, so dumpFailed, saved and paths are safe to read here.
 		handler.discardIncomplete(dumpFailed, storages, saved, paths)
 
-		if err := handler.rotateSaved(dumpFailed, storages, saved); err != nil {
+		if err := handler.rotateSaved(dumpFailed, storages, saved, paths); err != nil {
 			allErrors = append(allErrors, err)
 		}
 
@@ -182,7 +182,7 @@ func (handler *JobHandler) discardIncomplete(dumpFailed bool, storages []storage
 }
 
 // Rotate the storages that have saved the dump. Nothing is rotated when the dump failed, so a partial dump can never replace good backups.
-func (handler *JobHandler) rotateSaved(dumpFailed bool, storages []storage.Storage, saved []bool) error {
+func (handler *JobHandler) rotateSaved(dumpFailed bool, storages []storage.Storage, saved []bool, paths []string) error {
 	if dumpFailed {
 		return nil
 	}
@@ -193,7 +193,7 @@ func (handler *JobHandler) rotateSaved(dumpFailed bool, storages []storage.Stora
 			continue
 		}
 
-		if err := handler.rotate(s); err != nil {
+		if err := handler.rotate(s, paths[i]); err != nil {
 			errs = errors.Join(errs, err)
 		}
 	}
@@ -202,7 +202,8 @@ func (handler *JobHandler) rotateSaved(dumpFailed bool, storages []storage.Stora
 }
 
 // Delete the oldest dumps from a storage after a successful save, when rotation is enabled.
-func (handler *JobHandler) rotate(s storage.Storage) error {
+// written is the path of the dump that was just saved, and rotation never touches anything newer than it.
+func (handler *JobHandler) rotate(s storage.Storage, written string) error {
 	job := handler.Job
 
 	if job.Keep <= 0 {
@@ -215,7 +216,11 @@ func (handler *JobHandler) rotate(s storage.Storage) error {
 		return nil
 	}
 
-	if err := rotator.Rotate(job.Keep, job.Gzip); err != nil {
+	if written == "" {
+		return nil
+	}
+
+	if err := rotator.Rotate(job.Keep, job.Gzip, written); err != nil {
 		return fmt.Errorf("failed to rotate dumps: %w", err)
 	}
 

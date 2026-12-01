@@ -249,9 +249,9 @@ func (sf *Sftp) Discard(file string) error {
 }
 
 // Rotate deletes the oldest unique dump files in the remote destination directory, keeping the newest `keep` files.
-func (sf *Sftp) Rotate(keep int, gzip bool) error {
+func (sf *Sftp) Rotate(keep int, gzip bool, written string) error {
 	return sf.withClient(func(client *sftpdialer.Client) error {
-		return sf.rotate(client, keep, gzip)
+		return sf.rotate(client, keep, gzip, path.Base(remotePath(written)))
 	})
 }
 
@@ -282,7 +282,7 @@ func (sf *Sftp) withClient(fn func(client *sftpdialer.Client) error) error {
 	return fn(client)
 }
 
-func (sf *Sftp) rotate(client rotateClient, keep int, gzip bool) error {
+func (sf *Sftp) rotate(client rotateClient, keep int, gzip bool, newest string) error {
 	remote := remotePath(fileutil.EnsureFileSuffix(sf.Path, gzip))
 	dir, target := path.Split(remote)
 
@@ -300,7 +300,7 @@ func (sf *Sftp) rotate(client rotateClient, keep int, gzip bool) error {
 		}
 	}
 
-	for _, name := range storage.ExpiredDumps(names, target, keep) {
+	for _, name := range storage.ExpiredDumps(names, target, keep, newest) {
 		file := path.Join(listDir, name)
 
 		slog.Debug("[sftp] deleting rotated dump file", slog.Any("path", file))

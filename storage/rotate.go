@@ -9,7 +9,9 @@ import (
 type Rotator interface {
 	// Rotate keeps the newest `keep` unique dump files next to the configured destination path and deletes the older ones.
 	// gzip must match the job's gzip option so the destination file name resolves the same way as it does in Save.
-	Rotate(keep int, gzip bool) error
+	// written is the path that Save generated for the dump that was just stored. Dumps dated after it are left alone,
+	// as they belong to a run that has not completed (or to a file that onedump did not write) and cannot be confirmed as finished dumps.
+	Rotate(keep int, gzip bool, written string) error
 }
 
 // Discarder is implemented by storages that can delete a single dump file by the path that was generated for Save.
@@ -34,16 +36,19 @@ func IsDumpName(target string) func(name string) bool {
 // ExpiredDumps returns the names from the given list of file names that should be deleted so that only the newest `keep` dumps remain.
 // target is the destination file name (without directory) after the gzip suffix has been applied.
 // Only names produced by the unique option (<yyyymmddhhmmss>-<target>) are considered, so unrelated files are never selected.
-func ExpiredDumps(names []string, target string, keep int) []string {
-	if keep <= 0 {
+// newest is the name of the dump that was just stored. Names that sort after it are neither counted nor deleted, so a run that is still in progress,
+// or a file with a timestamp in the future, can never take a retention slot from a completed dump. Nothing is deleted when newest is not a dump name.
+func ExpiredDumps(names []string, target string, keep int, newest string) []string {
+	isDump := IsDumpName(target)
+
+	if keep <= 0 || !isDump(newest) {
 		return nil
 	}
 
-	isDump := IsDumpName(target)
-
 	var dumps []string
 	for _, name := range names {
-		if isDump(name) {
+		// The timestamp prefix is fixed-width and UTC, and the rest of the name is the same, so lexical order is chronological order.
+		if isDump(name) && name <= newest {
 			dumps = append(dumps, name)
 		}
 	}

@@ -65,17 +65,33 @@ func TestRotate(t *testing.T) {
 			client := &fakeRotateClient{files: files}
 			sf := &Sftp{Path: "/var/backup/dump.sql"}
 
-			assert.NoError(t, sf.rotate(client, tt.keep, true))
+			assert.NoError(t, sf.rotate(client, tt.keep, true, "20240103000000-dump.sql.gz"))
 			assert.Equal(t, "/var/backup", client.dir)
 			assert.Equal(t, tt.removed, client.removed)
 		})
 	}
 
+	t.Run("dumps newer than the stored one are left alone", func(t *testing.T) {
+		client := &fakeRotateClient{files: append([]os.FileInfo{fakeFileInfo{name: "99991231235959-dump.sql.gz"}}, files...)}
+		sf := &Sftp{Path: "/var/backup/dump.sql"}
+
+		assert.NoError(t, sf.rotate(client, 1, true, "20240103000000-dump.sql.gz"))
+		assert.Equal(t, []string{"/var/backup/20240102000000-dump.sql.gz", "/var/backup/20240101000000-dump.sql.gz"}, client.removed)
+	})
+
+	t.Run("the public method takes the generated remote path", func(t *testing.T) {
+		client := &fakeRotateClient{files: files}
+		sf := &Sftp{Path: "/var/backup/dump.sql"}
+
+		assert.NoError(t, sf.rotate(client, 1, true, path.Base(remotePath("/var/backup/20240103000000-dump.sql.gz"))))
+		assert.Len(t, client.removed, 2)
+	})
+
 	t.Run("relative path without a directory", func(t *testing.T) {
 		client := &fakeRotateClient{files: files}
 		sf := &Sftp{Path: "dump.sql"}
 
-		assert.NoError(t, sf.rotate(client, 1, true))
+		assert.NoError(t, sf.rotate(client, 1, true, "20240103000000-dump.sql.gz"))
 		assert.Equal(t, ".", client.dir)
 		assert.Equal(t, []string{"20240102000000-dump.sql.gz", "20240101000000-dump.sql.gz"}, client.removed)
 	})
@@ -84,7 +100,7 @@ func TestRotate(t *testing.T) {
 		client := &fakeRotateClient{files: files, removeErr: os.ErrNotExist}
 		sf := &Sftp{Path: "/var/backup/dump.sql"}
 
-		assert.NoError(t, sf.rotate(client, 1, true))
+		assert.NoError(t, sf.rotate(client, 1, true, "20240103000000-dump.sql.gz"))
 		assert.Len(t, client.removed, 2)
 	})
 }
@@ -118,7 +134,7 @@ func TestRotateFindsWrittenPath(t *testing.T) {
 		fakeFileInfo{name: "20200101000000-dump.sql"},
 	}}
 
-	assert.NoError(t, (&Sftp{Path: "backup/dump.sql"}).rotate(client, 1, false))
+	assert.NoError(t, (&Sftp{Path: "backup/dump.sql"}).rotate(client, 1, false, name))
 	assert.Equal(t, "backup", client.dir)
 	assert.Equal(t, []string{"backup/20200101000000-dump.sql"}, client.removed)
 }

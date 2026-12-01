@@ -66,37 +66,48 @@ func TestRotate(t *testing.T) {
 		return dir, &Local{Path: filepath.Join(dir, "mydb.sql")}
 	}
 
+	written := func(dir string) string { return filepath.Join(dir, "20240103000000-mydb.sql.gz") }
+
 	unrelated := []string{"20240101000000-mydb.sql.gz.d", "20240101000000-other.sql.gz", "notes.txt"}
 
 	t.Run("fewer dumps than the limit", func(t *testing.T) {
 		dir, l := setup(t)
-		assert.NoError(t, l.Rotate(5, true))
+		assert.NoError(t, l.Rotate(5, true, written(dir)))
 		assert.ElementsMatch(t, append(append([]string{}, dumps...), unrelated...), remaining(t, dir))
 	})
 
 	t.Run("exactly the limit", func(t *testing.T) {
 		dir, l := setup(t)
-		assert.NoError(t, l.Rotate(3, true))
+		assert.NoError(t, l.Rotate(3, true, written(dir)))
 		assert.ElementsMatch(t, append(append([]string{}, dumps...), unrelated...), remaining(t, dir))
 	})
 
 	t.Run("more dumps than the limit", func(t *testing.T) {
 		dir, l := setup(t)
-		assert.NoError(t, l.Rotate(1, true))
+		assert.NoError(t, l.Rotate(1, true, written(dir)))
 		assert.ElementsMatch(t, append([]string{"20240103000000-mydb.sql.gz"}, unrelated...), remaining(t, dir))
+	})
+
+	t.Run("dumps newer than the stored one are left alone", func(t *testing.T) {
+		dir, l := setup(t)
+		touch(t, dir, "20240104000000-mydb.sql.gz")
+		touch(t, dir, "99991231235959-mydb.sql.gz")
+
+		assert.NoError(t, l.Rotate(1, true, written(dir)))
+		assert.ElementsMatch(t, append([]string{"20240103000000-mydb.sql.gz", "20240104000000-mydb.sql.gz", "99991231235959-mydb.sql.gz"}, unrelated...), remaining(t, dir))
 	})
 
 	t.Run("path that only resolves after cleaning", func(t *testing.T) {
 		dir, l := setup(t)
 		l.Path = dir + string(filepath.Separator) + "missing" + string(filepath.Separator) + ".." + string(filepath.Separator) + "mydb.sql"
 
-		assert.NoError(t, l.Rotate(1, true))
+		assert.NoError(t, l.Rotate(1, true, written(dir)))
 		assert.ElementsMatch(t, append([]string{"20240103000000-mydb.sql.gz"}, unrelated...), remaining(t, dir))
 	})
 
 	t.Run("missing directory", func(t *testing.T) {
 		l := &Local{Path: filepath.Join(t.TempDir(), "missing", "mydb.sql")}
-		assert.Error(t, l.Rotate(1, true))
+		assert.Error(t, l.Rotate(1, true, filepath.Join(filepath.Dir(l.Path), "20240103000000-mydb.sql.gz")))
 	})
 }
 

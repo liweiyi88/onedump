@@ -174,11 +174,11 @@ func (s3 *S3) RetentionNamespace(gzip bool) string {
 }
 
 // Rotate deletes the oldest unique dump objects next to the configured key, keeping the newest `keep` objects.
-func (s3 *S3) Rotate(keep int, gzip bool) error {
-	return s3.rotate(context.Background(), s3.createClient(), keep, gzip)
+func (s3 *S3) Rotate(keep int, gzip bool, written string) error {
+	return s3.rotate(context.Background(), s3.createClient(), keep, gzip, filepath.Base(written))
 }
 
-func (s3 *S3) rotate(ctx context.Context, client rotateClient, keep int, gzip bool) error {
+func (s3 *S3) rotate(ctx context.Context, client rotateClient, keep int, gzip bool, newest string) error {
 	prefix, target := s3.rotationPrefixAndTarget(gzip)
 	sep := string(filepath.Separator)
 
@@ -205,7 +205,7 @@ func (s3 *S3) rotate(ctx context.Context, client rotateClient, keep int, gzip bo
 		}
 	}
 
-	for _, name := range storage.ExpiredDumps(names, target, keep) {
+	for _, name := range storage.ExpiredDumps(names, target, keep, newest) {
 		objectKey := prefix + name
 
 		slog.Debug("[s3] deleting rotated dump object", slog.Any("bucket", s3.Bucket), slog.Any("key", objectKey))

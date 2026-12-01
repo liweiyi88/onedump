@@ -77,7 +77,7 @@ func (local *Local) RetentionNamespace(gzip bool) string {
 }
 
 // Rotate deletes the oldest unique dump files in the destination directory, keeping the newest `keep` files.
-func (local *Local) Rotate(keep int, gzip bool) error {
+func (local *Local) Rotate(keep int, gzip bool, written string) error {
 	dir, target := filepath.Split(fileutil.EnsureFileSuffix(local.Path, gzip))
 
 	// Clean the directory like filepath.Join does when Save builds the path, so both resolve to the same directory.
@@ -95,7 +95,7 @@ func (local *Local) Rotate(keep int, gzip bool) error {
 		}
 	}
 
-	for _, name := range storage.ExpiredDumps(names, target, keep) {
+	for _, name := range storage.ExpiredDumps(names, target, keep, filepath.Base(written)) {
 		path := filepath.Join(dir, name)
 
 		slog.Debug("[local] deleting rotated dump file", slog.String("path", path))

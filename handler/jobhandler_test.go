@@ -196,6 +196,7 @@ type fakeRotateStorage struct {
 	keep    int
 	gzip    bool
 	calls   int
+	written string
 	rotateE error
 }
 
@@ -203,8 +204,9 @@ func (f *fakeRotateStorage) Save(reader io.Reader, pathGenerator storage.PathGen
 	return nil
 }
 
-func (f *fakeRotateStorage) Rotate(keep int, gzip bool) error {
+func (f *fakeRotateStorage) Rotate(keep int, gzip bool, written string) error {
 	f.calls++
+	f.written = written
 	f.keep = keep
 	f.gzip = gzip
 	return f.rotateE
@@ -215,7 +217,7 @@ func TestRotate(t *testing.T) {
 		s := &fakeRotateStorage{}
 		job := config.NewJob("job", "mysql", testDBDsn)
 
-		assert.NoError(t, NewJobHandler(job).rotate(s))
+		assert.NoError(t, NewJobHandler(job).rotate(s, "20240101000000-db.sql"))
 		assert.Equal(t, 0, s.calls)
 	})
 
@@ -225,10 +227,21 @@ func TestRotate(t *testing.T) {
 		job.Unique = true
 		job.Keep = 3
 
-		assert.NoError(t, NewJobHandler(job).rotate(s))
+		assert.NoError(t, NewJobHandler(job).rotate(s, "20240101000000-db.sql"))
 		assert.Equal(t, 1, s.calls)
 		assert.Equal(t, 3, s.keep)
 		assert.True(t, s.gzip)
+		assert.Equal(t, "20240101000000-db.sql", s.written)
+	})
+
+	t.Run("does not rotate without the path of the saved dump", func(t *testing.T) {
+		s := &fakeRotateStorage{}
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 3
+
+		assert.NoError(t, NewJobHandler(job).rotate(s, ""))
+		assert.Equal(t, 0, s.calls)
 	})
 
 	t.Run("returns rotation errors", func(t *testing.T) {
@@ -237,7 +250,7 @@ func TestRotate(t *testing.T) {
 		job.Unique = true
 		job.Keep = 1
 
-		assert.ErrorContains(t, NewJobHandler(job).rotate(s), "boom")
+		assert.ErrorContains(t, NewJobHandler(job).rotate(s, "20240101000000-db.sql"), "boom")
 	})
 
 	t.Run("skips storages that do not support rotation", func(t *testing.T) {
@@ -245,7 +258,7 @@ func TestRotate(t *testing.T) {
 		job.Unique = true
 		job.Keep = 1
 
-		assert.NoError(t, NewJobHandler(job).rotate(&gdrive.GDrive{}))
+		assert.NoError(t, NewJobHandler(job).rotate(&gdrive.GDrive{}, "20240101000000-db.sql"))
 	})
 }
 
@@ -261,17 +274,18 @@ func TestRotateSaved(t *testing.T) {
 	t.Run("rotates only storages that saved", func(t *testing.T) {
 		saved, failed := &fakeRotateStorage{}, &fakeRotateStorage{}
 
-		err := NewJobHandler(newJob()).rotateSaved(false, []storage.Storage{saved, failed}, []bool{true, false})
+		err := NewJobHandler(newJob()).rotateSaved(false, []storage.Storage{saved, failed}, []bool{true, false}, []string{"saved", "failed"})
 
 		assert.NoError(t, err)
 		assert.Equal(t, 1, saved.calls)
+		assert.Equal(t, "saved", saved.written)
 		assert.Equal(t, 0, failed.calls)
 	})
 
 	t.Run("does not rotate when the dump failed", func(t *testing.T) {
 		s := &fakeRotateStorage{}
 
-		err := NewJobHandler(newJob()).rotateSaved(true, []storage.Storage{s}, []bool{true})
+		err := NewJobHandler(newJob()).rotateSaved(true, []storage.Storage{s}, []bool{true}, []string{"a"})
 
 		assert.NoError(t, err)
 		assert.Equal(t, 0, s.calls)
@@ -280,7 +294,7 @@ func TestRotateSaved(t *testing.T) {
 	t.Run("collects rotation errors", func(t *testing.T) {
 		s := &fakeRotateStorage{rotateE: errors.New("boom")}
 
-		err := NewJobHandler(newJob()).rotateSaved(false, []storage.Storage{s}, []bool{true})
+		err := NewJobHandler(newJob()).rotateSaved(false, []storage.Storage{s}, []bool{true}, []string{"a"})
 
 		assert.ErrorContains(t, err, "boom")
 	})
@@ -367,7 +381,7 @@ func TestDiscardIncomplete(t *testing.T) {
 		// The Jan 3 dump failed and its partial file is discarded, then the Jan 4 run succeeds and rotates.
 		NewJobHandler(job).discardIncomplete(true, []storage.Storage{l}, []bool{true}, []string{filepath.Join(dir, "20240103000000-db.sql")})
 		assert.NoError(t, os.WriteFile(filepath.Join(dir, "20240104000000-db.sql"), []byte("dump"), 0o600))
-		assert.NoError(t, l.Rotate(job.Keep, false))
+		assert.NoError(t, l.Rotate(job.Keep, false, filepath.Join(dir, "20240104000000-db.sql")))
 
 		entries, err := os.ReadDir(dir)
 		assert.NoError(t, err)
