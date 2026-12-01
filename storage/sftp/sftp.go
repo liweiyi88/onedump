@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path"
 	"sync"
 	"time"
 
 	"github.com/k0kubun/go-ansi"
 	"github.com/liweiyi88/onedump/dumper/dialer"
+	"github.com/liweiyi88/onedump/fileutil"
 	"github.com/liweiyi88/onedump/storage"
 	"github.com/schollz/progressbar/v3"
 
@@ -203,6 +205,73 @@ func (sf *Sftp) Save(reader io.Reader, pathGenerator storage.PathGeneratorFunc) 
 		sf.attempt()
 		slog.Debug("[sftp] retrying upload", slog.Int("attempt", sf.attempts), slog.Any("error", err))
 	}
+}
+
+type rotateClient interface {
+	ReadDir(p string) ([]os.FileInfo, error)
+	Remove(path string) error
+}
+
+// Rotate deletes the oldest unique dump files in the remote destination directory, keeping the newest `keep` files.
+func (sf *Sftp) Rotate(keep int, gzip bool) error {
+	conn, err := dialer.NewSsh(sf.SshHost, sf.SshKey, sf.SshUser).CreateSshClient()
+
+	if err != nil {
+		return fmt.Errorf("[sftp] fail to create ssh connection, error: %v", err)
+	}
+
+	defer func() {
+		if err := conn.Close(); err != nil {
+			slog.Error("[sftp] fail to close ssh connection", slog.Any("error", err))
+		}
+	}()
+
+	client, err := sftpdialer.NewClient(conn)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if err := client.Close(); err != nil {
+			slog.Error("[sftp] fail to close sftp connection", slog.Any("error", err))
+		}
+	}()
+
+	return sf.rotate(client, keep, gzip)
+}
+
+func (sf *Sftp) rotate(client rotateClient, keep int, gzip bool) error {
+	remote := fileutil.EnsureFileSuffix(sf.Path, gzip)
+	dir, target := path.Split(remote)
+
+	listDir := dir
+	if listDir == "" {
+		listDir = "."
+	}
+
+	infos, err := client.ReadDir(listDir)
+	if err != nil {
+		return fmt.Errorf("[sftp] fail to list remote directory %s, error: %w", listDir, err)
+	}
+
+	names := make([]string, 0, len(infos))
+	for _, info := range infos {
+		if !info.IsDir() {
+			names = append(names, info.Name())
+		}
+	}
+
+	for _, name := range storage.ExpiredDumps(names, target, keep) {
+		file := path.Join(dir, name)
+
+		slog.Debug("[sftp] deleting rotated dump file", slog.Any("path", file))
+
+		if err := client.Remove(file); err != nil {
+			return fmt.Errorf("[sftp] fail to delete old dump file %s, error: %w", file, err)
+		}
+	}
+
+	return nil
 }
 
 func (sf *Sftp) IsPathDir(path string) (bool, error) {

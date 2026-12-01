@@ -106,6 +106,11 @@ func (handler *JobHandler) save() error {
 				e := storage.Save(readers[i], pathGenerator)
 				if e != nil {
 					errCh <- e
+					return
+				}
+
+				if e := handler.rotate(storage); e != nil {
+					errCh <- e
 				}
 			}(i)
 		}
@@ -125,6 +130,27 @@ func (handler *JobHandler) save() error {
 		if len(allErrors) > 0 {
 			return errors.Join(allErrors...)
 		}
+	}
+
+	return nil
+}
+
+// Delete the oldest dumps from a storage after a successful save, when rotation is enabled.
+func (handler *JobHandler) rotate(s storage.Storage) error {
+	job := handler.Job
+
+	if job.Keep <= 0 {
+		return nil
+	}
+
+	rotator, ok := s.(storage.Rotator)
+	if !ok {
+		slog.Warn("backup rotation is not supported by this storage, skipping", slog.String("job", job.Name), slog.String("storage", fmt.Sprintf("%T", s)))
+		return nil
+	}
+
+	if err := rotator.Rotate(job.Keep, job.Gzip); err != nil {
+		return fmt.Errorf("failed to rotate dumps: %w", err)
 	}
 
 	return nil

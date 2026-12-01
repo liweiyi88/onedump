@@ -2,6 +2,7 @@ package local
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -24,4 +25,69 @@ func TestSave(t *testing.T) {
 
 	assert.Equal(t, expected, string(data))
 	defer func() { assert.NoError(t, os.Remove(filename)) }()
+}
+
+func touch(t *testing.T, dir, name string) {
+	t.Helper()
+	assert.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("dump"), 0o600))
+}
+
+func remaining(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	assert.NoError(t, err)
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	return names
+}
+
+func TestRotate(t *testing.T) {
+	dumps := []string{
+		"20240101000000-mydb.sql.gz",
+		"20240102000000-mydb.sql.gz",
+		"20240103000000-mydb.sql.gz",
+	}
+
+	setup := func(t *testing.T) (string, *Local) {
+		dir := t.TempDir()
+		for _, name := range dumps {
+			touch(t, dir, name)
+		}
+
+		touch(t, dir, "20240101000000-other.sql.gz")
+		touch(t, dir, "notes.txt")
+		assert.NoError(t, os.Mkdir(filepath.Join(dir, "20240101000000-mydb.sql.gz.d"), 0o700))
+
+		return dir, &Local{Path: filepath.Join(dir, "mydb.sql")}
+	}
+
+	unrelated := []string{"20240101000000-mydb.sql.gz.d", "20240101000000-other.sql.gz", "notes.txt"}
+
+	t.Run("fewer dumps than the limit", func(t *testing.T) {
+		dir, l := setup(t)
+		assert.NoError(t, l.Rotate(5, true))
+		assert.ElementsMatch(t, append(append([]string{}, dumps...), unrelated...), remaining(t, dir))
+	})
+
+	t.Run("exactly the limit", func(t *testing.T) {
+		dir, l := setup(t)
+		assert.NoError(t, l.Rotate(3, true))
+		assert.ElementsMatch(t, append(append([]string{}, dumps...), unrelated...), remaining(t, dir))
+	})
+
+	t.Run("more dumps than the limit", func(t *testing.T) {
+		dir, l := setup(t)
+		assert.NoError(t, l.Rotate(1, true))
+		assert.ElementsMatch(t, append([]string{"20240103000000-mydb.sql.gz"}, unrelated...), remaining(t, dir))
+	})
+
+	t.Run("missing directory", func(t *testing.T) {
+		l := &Local{Path: filepath.Join(t.TempDir(), "missing", "mydb.sql")}
+		assert.Error(t, l.Rotate(1, true))
+	})
 }

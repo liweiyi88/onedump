@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/liweiyi88/onedump/config"
 	"github.com/liweiyi88/onedump/dumper"
 	"github.com/liweiyi88/onedump/fileutil"
+	"github.com/liweiyi88/onedump/storage"
 	"github.com/liweiyi88/onedump/storage/dropbox"
 	"github.com/liweiyi88/onedump/storage/gdrive"
 	"github.com/liweiyi88/onedump/storage/local"
@@ -186,4 +188,61 @@ func TestGetDumper(t *testing.T) {
 	if _, ok := r.(*dumper.PgDump); !ok {
 		t.Errorf("expect ssh dumper, but got type: %T", r)
 	}
+}
+
+type fakeRotateStorage struct {
+	keep    int
+	gzip    bool
+	calls   int
+	rotateE error
+}
+
+func (f *fakeRotateStorage) Save(reader io.Reader, pathGenerator storage.PathGeneratorFunc) error {
+	return nil
+}
+
+func (f *fakeRotateStorage) Rotate(keep int, gzip bool) error {
+	f.calls++
+	f.keep = keep
+	f.gzip = gzip
+	return f.rotateE
+}
+
+func TestRotate(t *testing.T) {
+	t.Run("disabled by default", func(t *testing.T) {
+		s := &fakeRotateStorage{}
+		job := config.NewJob("job", "mysql", testDBDsn)
+
+		assert.NoError(t, NewJobHandler(job).rotate(s))
+		assert.Equal(t, 0, s.calls)
+	})
+
+	t.Run("rotates with the job settings", func(t *testing.T) {
+		s := &fakeRotateStorage{}
+		job := config.NewJob("job", "mysql", testDBDsn, config.WithGzip(true))
+		job.Unique = true
+		job.Keep = 3
+
+		assert.NoError(t, NewJobHandler(job).rotate(s))
+		assert.Equal(t, 1, s.calls)
+		assert.Equal(t, 3, s.keep)
+		assert.True(t, s.gzip)
+	})
+
+	t.Run("returns rotation errors", func(t *testing.T) {
+		s := &fakeRotateStorage{rotateE: errors.New("boom")}
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 1
+
+		assert.ErrorContains(t, NewJobHandler(job).rotate(s), "boom")
+	})
+
+	t.Run("skips storages that do not support rotation", func(t *testing.T) {
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 1
+
+		assert.NoError(t, NewJobHandler(job).rotate(&gdrive.GDrive{}))
+	})
 }

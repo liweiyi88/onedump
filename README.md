@@ -274,6 +274,21 @@ Run onedump with cron mode by passing cron experssions.
 $ onedump -f /path/to/config.yaml -c 21h
 ```
 
+### Backup rotation
+Set `keep` on a job to only retain the newest `n` dumps in each destination and delete older ones after a successful save. It requires `unique: true`, as each run then writes a new timestamped file (e.g. `20240101000000-mydb.sql.gz`) next to the configured path. Only files that match that naming pattern for the configured file name are ever deleted. `keep` is disabled by default (`0`), and is currently supported by local, S3 and SFTP storage (Google Drive and Dropbox destinations are skipped with a warning).
+
+```
+jobs:
+- name: local-dump
+  dbdriver: mysql
+  dbdsn: root@tcp(127.0.0.1)/test_local
+  unique: true
+  keep: 7
+  storage:
+    local:
+      - path: /Users/jack/Desktop/mydb.sql
+```
+
 ## The native MySQL dumper
 
 The MySQL native dumper provides a user experience similar to `mysqldump`. However, it doesn't implement all the features of `mysqldump`. It is suitable for most basic use cases but has some limitations:

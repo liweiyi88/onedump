@@ -103,3 +103,19 @@ func TestViaSsh(t *testing.T) {
 
 	assert.True(job.ViaSsh())
 }
+
+func TestValidateKeep(t *testing.T) {
+	newDump := func(unique bool, keep int) *Dump {
+		job := NewJob("job", "mysql", testDBDsn)
+		job.Unique = unique
+		job.Keep = keep
+
+		return &Dump{MaxJobs: DefaultMaxConcurrentJobs, Jobs: []*Job{job}}
+	}
+
+	assert.NoError(t, newDump(false, 0).Validate(), "keep is disabled by default")
+	assert.NoError(t, newDump(true, 0).Validate())
+	assert.NoError(t, newDump(true, 3).Validate())
+	assert.ErrorIs(t, newDump(true, -1).Validate(), ErrInvalidKeep)
+	assert.ErrorIs(t, newDump(false, 3).Validate(), ErrKeepNotUnique)
+}

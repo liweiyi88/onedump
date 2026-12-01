@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -14,8 +15,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	s3Client "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/liweiyi88/onedump/fileutil"
 	"github.com/liweiyi88/onedump/storage"
 )
+
+type rotateClient interface {
+	s3Client.ListObjectsV2APIClient
+	DeleteObject(ctx context.Context, params *s3Client.DeleteObjectInput, optFns ...func(*s3Client.Options)) (*s3Client.DeleteObjectOutput, error)
+}
 
 func NewS3(bucket, key, region, accessKeyId, secretAccessKey, sessionToken string) *S3 {
 	s3 := &S3{
@@ -125,6 +132,56 @@ func (s3 *S3) Save(reader io.Reader, pathGenerator storage.PathGeneratorFunc) er
 	}
 
 	slog.Debug("[s3] the file has been uploaded to the S3 bucket", slog.Any("bucket", s3.Bucket), slog.Any("key", key))
+
+	return nil
+}
+
+// Rotate deletes the oldest unique dump objects next to the configured key, keeping the newest `keep` objects.
+func (s3 *S3) Rotate(keep int, gzip bool) error {
+	return s3.rotate(context.Background(), s3.createClient(), keep, gzip)
+}
+
+func (s3 *S3) rotate(ctx context.Context, client rotateClient, keep int, gzip bool) error {
+	key := fileutil.EnsureFileSuffix(s3.Key, gzip)
+	target := path.Base(key)
+
+	prefix := ""
+	if i := strings.LastIndex(key, "/"); i >= 0 {
+		prefix = key[:i+1]
+	}
+
+	paginator := s3Client.NewListObjectsV2Paginator(client, &s3Client.ListObjectsV2Input{
+		Bucket:    aws.String(s3.Bucket),
+		Prefix:    aws.String(prefix),
+		Delimiter: aws.String("/"),
+	})
+
+	var names []string
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("[s3] fail to list objects for rotation, error: %w", err)
+		}
+
+		for _, object := range page.Contents {
+			names = append(names, strings.TrimPrefix(aws.ToString(object.Key), prefix))
+		}
+	}
+
+	for _, name := range storage.ExpiredDumps(names, target, keep) {
+		objectKey := prefix + name
+
+		slog.Debug("[s3] deleting rotated dump object", slog.Any("bucket", s3.Bucket), slog.Any("key", objectKey))
+
+		_, err := client.DeleteObject(ctx, &s3Client.DeleteObjectInput{
+			Bucket: aws.String(s3.Bucket),
+			Key:    aws.String(objectKey),
+		})
+
+		if err != nil {
+			return fmt.Errorf("[s3] fail to delete old dump, bucket: %s, key: %s, error: %w", s3.Bucket, objectKey, err)
+		}
+	}
 
 	return nil
 }

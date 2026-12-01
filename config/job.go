@@ -21,6 +21,8 @@ var (
 	ErrMissingJobName  = errors.New("job name is required")
 	ErrMissingDBDsn    = errors.New("databse dsn is required")
 	ErrMissingDBDriver = errors.New("databse driver is required")
+	ErrInvalidKeep     = errors.New("keep should not be negative")
+	ErrKeepNotUnique   = errors.New("keep requires unique to be true")
 )
 
 type Dump struct {
@@ -55,6 +57,7 @@ type Job struct {
 	DBDsn        string   `yaml:"dbdsn"`
 	Gzip         bool     `yaml:"gzip"`
 	Unique       bool     `yaml:"unique"`
+	Keep         int      `yaml:"keep"` // number of newest dumps to keep per destination, 0 (default) disables rotation.
 	SshHost      string   `yaml:"sshhost"`
 	SshUser      string   `yaml:"sshuser"`
 	SshKey       string   `yaml:"sshkey"`
@@ -125,6 +128,14 @@ func (job Job) validate() error {
 
 	if strings.TrimSpace(job.DBDriver) == "" {
 		return ErrMissingDBDriver
+	}
+
+	if job.Keep < 0 {
+		return ErrInvalidKeep
+	}
+
+	if job.Keep > 0 && !job.Unique {
+		return ErrKeepNotUnique
 	}
 
 	return nil
