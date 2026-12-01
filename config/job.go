@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/liweiyi88/onedump/notifier/slack"
@@ -25,6 +26,7 @@ var (
 	ErrInvalidKeep     = errors.New("keep should not be negative")
 	ErrKeepNotUnique   = errors.New("keep requires unique to be true")
 	ErrKeepShared      = errors.New("keep cannot be used when another unique job writes to the same destination file name")
+	ErrKeepMatchesFile = errors.New("keep cannot be used when another job writes a file whose name matches its dump names")
 	ErrKeepDuplicate   = errors.New("keep cannot be used when a job lists the same destination more than once")
 )
 
@@ -96,6 +98,21 @@ func (dump *Dump) validateRetentionNamespaces() error {
 		}
 	}
 
+	// A job that is not unique writes its configured file name as is, which can look like a dump of a rotated job.
+	for _, job := range dump.Jobs {
+		if job == nil || job.Unique {
+			continue
+		}
+
+		for _, written := range job.retentionNamespaces() {
+			for _, namespace := range order {
+				if owners[namespace].keep && namespaceMatchesDump(written, namespace) {
+					errs = errors.Join(errs, fmt.Errorf("%w: job %s writes %s", ErrKeepMatchesFile, job.Name, written))
+				}
+			}
+		}
+	}
+
 	for _, namespace := range order {
 		o := owners[namespace]
 		if o.keep && len(o.jobs) > 1 {
@@ -104,6 +121,20 @@ func (dump *Dump) validateRetentionNamespaces() error {
 	}
 
 	return errs
+}
+
+// Reports whether a file written to the destination named by written has a name that rotation of the destination named by namespace treats as a dump.
+// A namespace is the destination directory followed by the file name, and the file name never contains a separator.
+func namespaceMatchesDump(written, namespace string) bool {
+	split := func(n string) (string, string) {
+		i := strings.LastIndexAny(n, "/"+string(filepath.Separator))
+		return n[:i+1], n[i+1:]
+	}
+
+	writtenDir, writtenName := split(written)
+	dir, target := split(namespace)
+
+	return writtenDir == dir && storage.IsDumpName(target)(writtenName)
 }
 
 // The retention namespaces of the job's storages that support rotation, one per storage.

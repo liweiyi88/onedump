@@ -150,7 +150,22 @@ func TestValidateKeepSharedDestination(t *testing.T) {
 
 	nonUnique := newJob("b", "/backup/db.sql", 0, false)
 	nonUnique.Unique = false
-	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), nonUnique), "non-unique dumps never match the rotation pattern")
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), nonUnique), "a non-unique file name that is the same as the target is not a dump name")
+
+	literal := func(path string) *Job {
+		job := newJob("b", path, 0, false)
+		job.Unique = false
+
+		return job
+	}
+
+	err = validate(newJob("a", "/backup/db.sql", 2, false), literal("/backup/20240101000000-db.sql"))
+	assert.ErrorIs(t, err, ErrKeepMatchesFile, "a non-unique file name that looks like a dump of a rotated job")
+	assert.ErrorContains(t, err, "job b")
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 0, false), literal("/backup/20240101000000-db.sql")), "no rotation")
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), literal("/other/20240101000000-db.sql")), "another directory")
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), literal("/backup/20240101000000-other.sql")), "another file name")
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), literal("/backup/2024-db.sql")), "not a timestamp")
 
 	sameJob := newJob("a", "/backup/db.sql", 2, false)
 	sameJob.Storage.Local = append(sameJob.Storage.Local, &local.Local{Path: "/backup/db.sql"})
