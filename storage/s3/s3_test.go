@@ -2,12 +2,16 @@ package s3
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	s3Client "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/liweiyi88/onedump/fileutil"
 	"github.com/liweiyi88/onedump/storage"
 	"github.com/stretchr/testify/assert"
 )
@@ -69,23 +73,44 @@ func TestCreateClient(t *testing.T) {
 	})
 }
 
+// fakeRotateClient serves keys in pages of pageSize, like S3 does, so pagination is exercised.
 type fakeRotateClient struct {
-	keys    []string
-	deleted []string
-	prefix  string
+	keys     []string
+	pageSize int
+	deleted  []string
+	prefix   string
+	delim    string
 }
 
 func (f *fakeRotateClient) ListObjectsV2(ctx context.Context, params *s3Client.ListObjectsV2Input, optFns ...func(*s3Client.Options)) (*s3Client.ListObjectsV2Output, error) {
 	f.prefix = aws.ToString(params.Prefix)
+	f.delim = aws.ToString(params.Delimiter)
 
-	var contents []types.Object
+	var matched []string
 	for _, key := range f.keys {
-		if strings.HasPrefix(key, f.prefix) && !strings.Contains(strings.TrimPrefix(key, f.prefix), "/") {
-			contents = append(contents, types.Object{Key: aws.String(key)})
+		if strings.HasPrefix(key, f.prefix) && !strings.Contains(strings.TrimPrefix(key, f.prefix), f.delim) {
+			matched = append(matched, key)
 		}
 	}
 
-	return &s3Client.ListObjectsV2Output{Contents: contents}, nil
+	start := 0
+	if params.ContinuationToken != nil {
+		start, _ = strconv.Atoi(aws.ToString(params.ContinuationToken))
+	}
+
+	end := min(start+f.pageSize, len(matched))
+
+	var contents []types.Object
+	for _, key := range matched[start:end] {
+		contents = append(contents, types.Object{Key: aws.String(key)})
+	}
+
+	out := &s3Client.ListObjectsV2Output{Contents: contents, IsTruncated: aws.Bool(end < len(matched))}
+	if end < len(matched) {
+		out.NextContinuationToken = aws.String(strconv.Itoa(end))
+	}
+
+	return out, nil
 }
 
 func (f *fakeRotateClient) DeleteObject(ctx context.Context, params *s3Client.DeleteObjectInput, optFns ...func(*s3Client.Options)) (*s3Client.DeleteObjectOutput, error) {
@@ -94,12 +119,16 @@ func (f *fakeRotateClient) DeleteObject(ctx context.Context, params *s3Client.De
 }
 
 func TestRotate(t *testing.T) {
+	// Keys are built like Save does (filepath.Join), so the test also holds on Windows.
+	k := func(parts ...string) string { return filepath.Join(parts...) }
+	sep := string(filepath.Separator)
+
 	keys := []string{
-		"backup/20240101000000-dump.sql.gz",
-		"backup/20240103000000-dump.sql.gz",
-		"backup/20240102000000-dump.sql.gz",
-		"backup/20240101000000-other.sql.gz",
-		"backup/nested/20240101000000-dump.sql.gz",
+		k("backup", "20240101000000-dump.sql.gz"),
+		k("backup", "20240103000000-dump.sql.gz"),
+		k("backup", "20240102000000-dump.sql.gz"),
+		k("backup", "20240101000000-other.sql.gz"),
+		k("backup", "nested", "20240101000000-dump.sql.gz"),
 		"20240101000000-dump.sql.gz",
 	}
 
@@ -110,26 +139,57 @@ func TestRotate(t *testing.T) {
 	}{
 		{"fewer dumps than the limit", 5, nil},
 		{"exactly the limit", 3, nil},
-		{"more dumps than the limit", 1, []string{"backup/20240102000000-dump.sql.gz", "backup/20240101000000-dump.sql.gz"}},
+		{"more dumps than the limit", 1, []string{k("backup", "20240102000000-dump.sql.gz"), k("backup", "20240101000000-dump.sql.gz")}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client := &fakeRotateClient{keys: keys}
+			client := &fakeRotateClient{keys: keys, pageSize: 1}
 			s3 := &S3{Bucket: "onedump", Key: "backup/dump.sql"}
 
 			assert.NoError(t, s3.rotate(context.Background(), client, tt.keep, true))
-			assert.Equal(t, "backup/", client.prefix)
+			assert.Equal(t, "backup"+sep, client.prefix)
 			assert.Equal(t, tt.deleted, client.deleted)
 		})
 	}
 
-	t.Run("key without a directory", func(t *testing.T) {
-		client := &fakeRotateClient{keys: keys}
-		s3 := &S3{Bucket: "onedump", Key: "dump.sql"}
+	t.Run("dumps beyond the first page are rotated", func(t *testing.T) {
+		var many []string
+		for i := 1; i <= 25; i++ {
+			many = append(many, k("backup", fmt.Sprintf("202401%02d000000-dump.sql.gz", i)))
+		}
 
-		assert.NoError(t, s3.rotate(context.Background(), client, 1, true))
-		assert.Equal(t, "", client.prefix)
-		assert.Empty(t, client.deleted)
+		client := &fakeRotateClient{keys: many, pageSize: 10}
+		s3 := &S3{Bucket: "onedump", Key: "backup/dump.sql"}
+
+		assert.NoError(t, s3.rotate(context.Background(), client, 20, true))
+		assert.Len(t, client.deleted, 5)
+		assert.Equal(t, k("backup", "20240105000000-dump.sql.gz"), client.deleted[0])
+		assert.Equal(t, k("backup", "20240101000000-dump.sql.gz"), client.deleted[4])
+	})
+
+	t.Run("prefix matches the keys Save writes", func(t *testing.T) {
+		for _, key := range []string{"dump.sql", "./dump.sql", "backup//dump.sql", "/backup/dump.sql", "/dump.sql"} {
+			saved := fileutil.EnsureFileName(key, true, true)
+			dir, _ := filepath.Split(saved)
+
+			client := &fakeRotateClient{keys: []string{saved}, pageSize: 10}
+			s3 := &S3{Bucket: "onedump", Key: key}
+
+			assert.NoError(t, s3.rotate(context.Background(), client, 1, true))
+			assert.Equal(t, dir, client.prefix, key)
+			assert.Empty(t, client.deleted, key)
+		}
+	})
+
+	t.Run("key ending with a separator and no gzip", func(t *testing.T) {
+		old := k("backup", "20240101000000-")
+		newest := k("backup", "20240102000000-")
+
+		client := &fakeRotateClient{keys: []string{old, newest}, pageSize: 10}
+		s3 := &S3{Bucket: "onedump", Key: "backup" + sep}
+
+		assert.NoError(t, s3.rotate(context.Background(), client, 1, false))
+		assert.Equal(t, []string{old}, client.deleted)
 	})
 }

@@ -244,10 +244,7 @@ func (sf *Sftp) rotate(client rotateClient, keep int, gzip bool) error {
 	remote := fileutil.EnsureFileSuffix(sf.Path, gzip)
 	dir, target := path.Split(remote)
 
-	listDir := dir
-	if listDir == "" {
-		listDir = "."
-	}
+	listDir := path.Clean(dir)
 
 	infos, err := client.ReadDir(listDir)
 	if err != nil {
@@ -262,11 +259,11 @@ func (sf *Sftp) rotate(client rotateClient, keep int, gzip bool) error {
 	}
 
 	for _, name := range storage.ExpiredDumps(names, target, keep) {
-		file := path.Join(dir, name)
+		file := path.Join(listDir, name)
 
 		slog.Debug("[sftp] deleting rotated dump file", slog.Any("path", file))
 
-		if err := client.Remove(file); err != nil {
+		if err := client.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("[sftp] fail to delete old dump file %s, error: %w", file, err)
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -142,19 +141,25 @@ func (s3 *S3) Rotate(keep int, gzip bool) error {
 }
 
 func (s3 *S3) rotate(ctx context.Context, client rotateClient, keep int, gzip bool) error {
-	key := fileutil.EnsureFileSuffix(s3.Key, gzip)
-	target := path.Base(key)
+	// Split the key the same way fileutil.EnsureFileName does when saving, so the listed prefix matches the keys that were written.
+	dir, target := filepath.Split(fileutil.EnsureFileSuffix(s3.Key, gzip))
 
-	prefix := ""
-	if i := strings.LastIndex(key, "/"); i >= 0 {
-		prefix = key[:i+1]
+	sep := string(filepath.Separator)
+	prefix := filepath.Clean(dir)
+	switch {
+	case dir == "" || prefix == ".":
+		prefix = ""
+	case !strings.HasSuffix(prefix, sep):
+		prefix += sep
 	}
 
 	paginator := s3Client.NewListObjectsV2Paginator(client, &s3Client.ListObjectsV2Input{
 		Bucket:    aws.String(s3.Bucket),
 		Prefix:    aws.String(prefix),
-		Delimiter: aws.String("/"),
+		Delimiter: aws.String(sep),
 	})
+
+	isDump := storage.IsDumpName(target)
 
 	var names []string
 	for paginator.HasMorePages() {
@@ -164,7 +169,10 @@ func (s3 *S3) rotate(ctx context.Context, client rotateClient, keep int, gzip bo
 		}
 
 		for _, object := range page.Contents {
-			names = append(names, strings.TrimPrefix(aws.ToString(object.Key), prefix))
+			name := strings.TrimPrefix(aws.ToString(object.Key), prefix)
+			if isDump(name) {
+				names = append(names, name)
+			}
 		}
 	}
 

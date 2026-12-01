@@ -24,6 +24,8 @@ type fakeRotateClient struct {
 	dir     string
 	files   []os.FileInfo
 	removed []string
+
+	removeErr error
 }
 
 func (f *fakeRotateClient) ReadDir(p string) ([]os.FileInfo, error) {
@@ -33,7 +35,7 @@ func (f *fakeRotateClient) ReadDir(p string) ([]os.FileInfo, error) {
 
 func (f *fakeRotateClient) Remove(path string) error {
 	f.removed = append(f.removed, path)
-	return nil
+	return f.removeErr
 }
 
 func TestRotate(t *testing.T) {
@@ -61,8 +63,25 @@ func TestRotate(t *testing.T) {
 			sf := &Sftp{Path: "/var/backup/dump.sql"}
 
 			assert.NoError(t, sf.rotate(client, tt.keep, true))
-			assert.Equal(t, "/var/backup/", client.dir)
+			assert.Equal(t, "/var/backup", client.dir)
 			assert.Equal(t, tt.removed, client.removed)
 		})
 	}
+
+	t.Run("relative path without a directory", func(t *testing.T) {
+		client := &fakeRotateClient{files: files}
+		sf := &Sftp{Path: "dump.sql"}
+
+		assert.NoError(t, sf.rotate(client, 1, true))
+		assert.Equal(t, ".", client.dir)
+		assert.Equal(t, []string{"20240102000000-dump.sql.gz", "20240101000000-dump.sql.gz"}, client.removed)
+	})
+
+	t.Run("a file that is already gone is not an error", func(t *testing.T) {
+		client := &fakeRotateClient{files: files, removeErr: os.ErrNotExist}
+		sf := &Sftp{Path: "/var/backup/dump.sql"}
+
+		assert.NoError(t, sf.rotate(client, 1, true))
+		assert.Len(t, client.removed, 2)
+	})
 }

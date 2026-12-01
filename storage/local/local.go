@@ -1,8 +1,10 @@
 package local
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,7 +17,7 @@ type Local struct {
 	Path string `yaml:"path"`
 }
 
-func (local *Local) Save(reader io.Reader, pathGenerator storage.PathGeneratorFunc) error {
+func (local *Local) Save(reader io.Reader, pathGenerator storage.PathGeneratorFunc) (err error) {
 	path := pathGenerator(local.Path)
 
 	file, err := os.Create(path)
@@ -24,9 +26,13 @@ func (local *Local) Save(reader io.Reader, pathGenerator storage.PathGeneratorFu
 	}
 
 	defer func() {
-		err := file.Close()
-		if err != nil {
-			slog.Error("fail to close local dump file", slog.Any("error", err))
+		closeErr := file.Close()
+		if closeErr != nil {
+			slog.Error("fail to close local dump file", slog.Any("error", closeErr))
+
+			if err == nil {
+				err = fmt.Errorf("failed to close local dump file: %w", closeErr)
+			}
 		}
 	}()
 
@@ -64,7 +70,7 @@ func (local *Local) Rotate(keep int, gzip bool) error {
 
 		slog.Debug("[local] deleting rotated dump file", slog.String("path", path))
 
-		if err := os.Remove(path); err != nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("failed to delete old local dump file %s: %w", path, err)
 		}
 	}

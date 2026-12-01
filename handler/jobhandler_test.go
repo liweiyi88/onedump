@@ -246,3 +246,40 @@ func TestRotate(t *testing.T) {
 		assert.NoError(t, NewJobHandler(job).rotate(&gdrive.GDrive{}))
 	})
 }
+
+func TestRotateSaved(t *testing.T) {
+	newJob := func() *config.Job {
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 2
+
+		return job
+	}
+
+	t.Run("rotates only storages that saved", func(t *testing.T) {
+		saved, failed := &fakeRotateStorage{}, &fakeRotateStorage{}
+
+		err := NewJobHandler(newJob()).rotateSaved(false, []storage.Storage{saved, failed}, []bool{true, false})
+
+		assert.NoError(t, err)
+		assert.Equal(t, 1, saved.calls)
+		assert.Equal(t, 0, failed.calls)
+	})
+
+	t.Run("does not rotate when the dump failed", func(t *testing.T) {
+		s := &fakeRotateStorage{}
+
+		err := NewJobHandler(newJob()).rotateSaved(true, []storage.Storage{s}, []bool{true})
+
+		assert.NoError(t, err)
+		assert.Equal(t, 0, s.calls)
+	})
+
+	t.Run("collects rotation errors", func(t *testing.T) {
+		s := &fakeRotateStorage{rotateE: errors.New("boom")}
+
+		err := NewJobHandler(newJob()).rotateSaved(false, []storage.Storage{s}, []bool{true})
+
+		assert.ErrorContains(t, err, "boom")
+	})
+}

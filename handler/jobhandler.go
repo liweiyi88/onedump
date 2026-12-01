@@ -73,11 +73,15 @@ func (handler *JobHandler) save() error {
 		// Use pipe to pass content from the database dump to different writer.
 		readers, writer, closer := storageReadWriteCloser(numberOfStorages, job.Gzip)
 
+		saved := make([]bool, numberOfStorages)
+		dumpFailed := false
+
 		var dumpWg sync.WaitGroup
 		dumpWg.Add(1)
 		go func() {
 			err := dumper.Dump(writer)
 			if err != nil {
+				dumpFailed = true
 				errCh <- err
 			}
 
@@ -109,9 +113,7 @@ func (handler *JobHandler) save() error {
 					return
 				}
 
-				if e := handler.rotate(storage); e != nil {
-					errCh <- e
-				}
+				saved[i] = true
 			}(i)
 		}
 
@@ -127,12 +129,37 @@ func (handler *JobHandler) save() error {
 			allErrors = append(allErrors, err)
 		}
 
+		// errCh is only closed after the dump and all saves have finished, so dumpFailed and saved are safe to read here.
+		if err := handler.rotateSaved(dumpFailed, storages, saved); err != nil {
+			allErrors = append(allErrors, err)
+		}
+
 		if len(allErrors) > 0 {
 			return errors.Join(allErrors...)
 		}
 	}
 
 	return nil
+}
+
+// Rotate the storages that have saved the dump. Nothing is rotated when the dump failed, so a partial dump can never replace good backups.
+func (handler *JobHandler) rotateSaved(dumpFailed bool, storages []storage.Storage, saved []bool) error {
+	if dumpFailed {
+		return nil
+	}
+
+	var errs error
+	for i, s := range storages {
+		if !saved[i] {
+			continue
+		}
+
+		if err := handler.rotate(s); err != nil {
+			errs = errors.Join(errs, err)
+		}
+	}
+
+	return errs
 }
 
 // Delete the oldest dumps from a storage after a successful save, when rotation is enabled.
