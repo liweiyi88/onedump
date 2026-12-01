@@ -74,6 +74,7 @@ func (handler *JobHandler) save() error {
 		readers, writer, closer := storageReadWriteCloser(numberOfStorages, job.Gzip)
 
 		saved := make([]bool, numberOfStorages)
+		paths := make([]string, numberOfStorages)
 		dumpFailed := false
 
 		var dumpWg sync.WaitGroup
@@ -104,7 +105,10 @@ func (handler *JobHandler) save() error {
 				defer readWg.Done()
 
 				pathGenerator := func(filename string) string {
-					return fileutil.EnsureFileName(filename, job.Gzip, job.Unique)
+					path := fileutil.EnsureFileName(filename, job.Gzip, job.Unique)
+					paths[i] = path
+
+					return path
 				}
 
 				e := storage.Save(readers[i], pathGenerator)
@@ -129,7 +133,9 @@ func (handler *JobHandler) save() error {
 			allErrors = append(allErrors, err)
 		}
 
-		// errCh is only closed after the dump and all saves have finished, so dumpFailed and saved are safe to read here.
+		// errCh is only closed after the dump and all saves have finished, so dumpFailed, saved and paths are safe to read here.
+		handler.discardIncomplete(dumpFailed, storages, saved, paths)
+
 		if err := handler.rotateSaved(dumpFailed, storages, saved); err != nil {
 			allErrors = append(allErrors, err)
 		}
@@ -140,6 +146,31 @@ func (handler *JobHandler) save() error {
 	}
 
 	return nil
+}
+
+// Delete the output of destinations that did not receive a complete dump, so it cannot take a retention slot from a good backup in a later run.
+// Only done when rotation is enabled, as then every run writes a new unique file.
+func (handler *JobHandler) discardIncomplete(dumpFailed bool, storages []storage.Storage, saved []bool, paths []string) {
+	job := handler.Job
+
+	if job.Keep <= 0 {
+		return
+	}
+
+	for i, s := range storages {
+		if saved[i] && !dumpFailed {
+			continue
+		}
+
+		discarder, ok := s.(storage.Discarder)
+		if !ok || paths[i] == "" {
+			continue
+		}
+
+		if err := discarder.Discard(paths[i]); err != nil {
+			slog.Error("failed to delete the incomplete dump", slog.String("job", job.Name), slog.String("path", paths[i]), slog.Any("error", err))
+		}
+	}
 }
 
 // Rotate the storages that have saved the dump. Nothing is rotated when the dump failed, so a partial dump can never replace good backups.

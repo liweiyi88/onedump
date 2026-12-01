@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -281,5 +282,100 @@ func TestRotateSaved(t *testing.T) {
 		err := NewJobHandler(newJob()).rotateSaved(false, []storage.Storage{s}, []bool{true})
 
 		assert.ErrorContains(t, err, "boom")
+	})
+}
+
+type fakeDiscardStorage struct {
+	fakeRotateStorage
+	discarded []string
+	discardE  error
+}
+
+func (f *fakeDiscardStorage) Discard(path string) error {
+	f.discarded = append(f.discarded, path)
+	return f.discardE
+}
+
+func TestDiscardIncomplete(t *testing.T) {
+	newJob := func(keep int) *config.Job {
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = keep
+
+		return job
+	}
+
+	t.Run("discards the file when the dump failed", func(t *testing.T) {
+		s := &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(true, []storage.Storage{s}, []bool{true}, []string{"a/20240101000000-db.sql"})
+
+		assert.Equal(t, []string{"a/20240101000000-db.sql"}, s.discarded)
+	})
+
+	t.Run("discards only the storages that failed to save", func(t *testing.T) {
+		ok, failed := &fakeDiscardStorage{}, &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(false, []storage.Storage{ok, failed}, []bool{true, false}, []string{"ok", "failed"})
+
+		assert.Empty(t, ok.discarded)
+		assert.Equal(t, []string{"failed"}, failed.discarded)
+	})
+
+	t.Run("keeps files of a successful run", func(t *testing.T) {
+		s := &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(false, []storage.Storage{s}, []bool{true}, []string{"a"})
+
+		assert.Empty(t, s.discarded)
+	})
+
+	t.Run("does nothing when rotation is disabled", func(t *testing.T) {
+		s := &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(0)).discardIncomplete(true, []storage.Storage{s}, []bool{false}, []string{"a"})
+
+		assert.Empty(t, s.discarded)
+	})
+
+	t.Run("skips storages without a generated path or discard support", func(t *testing.T) {
+		s := &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(true, []storage.Storage{s, &fakeRotateStorage{}}, []bool{false, false}, []string{"", "b"})
+
+		assert.Empty(t, s.discarded)
+	})
+
+	t.Run("keeps going when a discard fails", func(t *testing.T) {
+		first, second := &fakeDiscardStorage{discardE: errors.New("boom")}, &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(true, []storage.Storage{first, second}, []bool{true, true}, []string{"a", "b"})
+
+		assert.Equal(t, []string{"b"}, second.discarded)
+	})
+
+	t.Run("a discarded failed dump does not displace good backups", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, name := range []string{"20240101000000-db.sql", "20240102000000-db.sql", "20240103000000-db.sql"} {
+			assert.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("dump"), 0o600))
+		}
+
+		l := &local.Local{Path: filepath.Join(dir, "db.sql")}
+		job := newJob(2)
+
+		// The Jan 3 dump failed and its partial file is discarded, then the Jan 4 run succeeds and rotates.
+		NewJobHandler(job).discardIncomplete(true, []storage.Storage{l}, []bool{true}, []string{filepath.Join(dir, "20240103000000-db.sql")})
+		assert.NoError(t, os.WriteFile(filepath.Join(dir, "20240104000000-db.sql"), []byte("dump"), 0o600))
+		assert.NoError(t, l.Rotate(job.Keep, false))
+
+		entries, err := os.ReadDir(dir)
+		assert.NoError(t, err)
+
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+
+		assert.Equal(t, []string{"20240102000000-db.sql", "20240104000000-db.sql"}, names)
 	})
 }
