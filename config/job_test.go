@@ -154,7 +154,11 @@ func TestValidateKeepSharedDestination(t *testing.T) {
 
 	sameJob := newJob("a", "/backup/db.sql", 2, false)
 	sameJob.Storage.Local = append(sameJob.Storage.Local, &local.Local{Path: "/backup/db.sql"})
-	assert.NoError(t, validate(sameJob), "one job listing a destination twice")
+	assert.ErrorIs(t, validate(sameJob), ErrKeepDuplicate, "one job listing a destination twice")
+
+	sameJobNoKeep := newJob("a", "/backup/db.sql", 0, false)
+	sameJobNoKeep.Storage.Local = append(sameJobNoKeep.Storage.Local, &local.Local{Path: "/backup/db.sql"})
+	assert.NoError(t, validate(sameJobNoKeep), "nothing is cleaned up without keep")
 
 	sftpJob := func(name, host string) *Job {
 		job := NewJob(name, "mysql", testDBDsn)

@@ -25,6 +25,7 @@ var (
 	ErrInvalidKeep     = errors.New("keep should not be negative")
 	ErrKeepNotUnique   = errors.New("keep requires unique to be true")
 	ErrKeepShared      = errors.New("keep cannot be used when another unique job writes to the same destination file name")
+	ErrKeepDuplicate   = errors.New("keep cannot be used when a job lists the same destination more than once")
 )
 
 type Dump struct {
@@ -62,13 +63,27 @@ func (dump *Dump) validateRetentionNamespaces() error {
 
 	owners := make(map[string]*owner)
 	var order []string
+	var errs error
 
 	for _, job := range dump.Jobs {
 		if job == nil || !job.Unique {
 			continue
 		}
 
-		for namespace := range job.retentionNamespaces() {
+		seen := make(map[string]struct{})
+
+		for _, namespace := range job.retentionNamespaces() {
+			// Both copies would write the same file, so cleaning up a failed copy could delete the other copy's successful dump.
+			if _, duplicate := seen[namespace]; duplicate {
+				if job.Keep > 0 {
+					errs = errors.Join(errs, fmt.Errorf("%w: job %s lists %s twice", ErrKeepDuplicate, job.Name, namespace))
+				}
+
+				continue
+			}
+
+			seen[namespace] = struct{}{}
+
 			o, ok := owners[namespace]
 			if !ok {
 				o = &owner{}
@@ -81,7 +96,6 @@ func (dump *Dump) validateRetentionNamespaces() error {
 		}
 	}
 
-	var errs error
 	for _, namespace := range order {
 		o := owners[namespace]
 		if o.keep && len(o.jobs) > 1 {
@@ -92,8 +106,8 @@ func (dump *Dump) validateRetentionNamespaces() error {
 	return errs
 }
 
-// The distinct retention namespaces of the job's storages that support rotation.
-func (job *Job) retentionNamespaces() map[string]struct{} {
+// The retention namespaces of the job's storages that support rotation, one per storage.
+func (job *Job) retentionNamespaces() []string {
 	var namespacers []storage.RetentionNamespacer
 
 	for _, s := range job.Storage.Local {
@@ -114,9 +128,9 @@ func (job *Job) retentionNamespaces() map[string]struct{} {
 		}
 	}
 
-	namespaces := make(map[string]struct{}, len(namespacers))
+	namespaces := make([]string, 0, len(namespacers))
 	for _, n := range namespacers {
-		namespaces[n.RetentionNamespace(job.Gzip)] = struct{}{}
+		namespaces = append(namespaces, n.RetentionNamespace(job.Gzip))
 	}
 
 	return namespaces
