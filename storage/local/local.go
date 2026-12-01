@@ -45,6 +45,20 @@ func (local *Local) Save(reader io.Reader, pathGenerator storage.PathGeneratorFu
 	return nil
 }
 
+// Discard deletes a dump file that was written by an incomplete run.
+func (local *Local) Discard(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("failed to delete incomplete local dump file %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// RetentionNamespace identifies the files that Rotate considers for this destination.
+func (local *Local) RetentionNamespace(gzip bool) string {
+	return "local:" + filepath.Clean(fileutil.EnsureFileSuffix(local.Path, gzip))
+}
+
 // Rotate deletes the oldest unique dump files in the destination directory, keeping the newest `keep` files.
 func (local *Local) Rotate(keep int, gzip bool) error {
 	dir, target := filepath.Split(fileutil.EnsureFileSuffix(local.Path, gzip))

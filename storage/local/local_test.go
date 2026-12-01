@@ -99,3 +99,23 @@ func TestRotate(t *testing.T) {
 		assert.Error(t, l.Rotate(1, true))
 	})
 }
+
+func TestDiscard(t *testing.T) {
+	dir := t.TempDir()
+	touch(t, dir, "20240101000000-db.sql")
+	touch(t, dir, "20240102000000-db.sql")
+
+	l := &Local{Path: filepath.Join(dir, "db.sql")}
+
+	assert.NoError(t, l.Discard(filepath.Join(dir, "20240102000000-db.sql")))
+	assert.Equal(t, []string{"20240101000000-db.sql"}, remaining(t, dir))
+
+	assert.NoError(t, l.Discard(filepath.Join(dir, "20240102000000-db.sql")), "a missing file is not an error")
+}
+
+func TestRetentionNamespace(t *testing.T) {
+	assert.Equal(t, (&Local{Path: "/backup/db.sql"}).RetentionNamespace(false), (&Local{Path: "/backup/../backup/db.sql"}).RetentionNamespace(false))
+	assert.NotEqual(t, (&Local{Path: "/backup/db.sql"}).RetentionNamespace(false), (&Local{Path: "/backup/db.sql"}).RetentionNamespace(true))
+	assert.Equal(t, (&Local{Path: "/backup/db.sql.gz"}).RetentionNamespace(false), (&Local{Path: "/backup/db.sql"}).RetentionNamespace(true))
+	assert.NotEqual(t, (&Local{Path: "/backup/db.sql"}).RetentionNamespace(false), (&Local{Path: "/backup/other.sql"}).RetentionNamespace(false))
+}

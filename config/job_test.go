@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"github.com/liweiyi88/onedump/jobresult"
+	"github.com/liweiyi88/onedump/storage/local"
+	"github.com/liweiyi88/onedump/storage/s3"
+	"github.com/liweiyi88/onedump/storage/sftp"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -118,4 +121,62 @@ func TestValidateKeep(t *testing.T) {
 	assert.NoError(t, newDump(true, 3).Validate())
 	assert.ErrorIs(t, newDump(true, -1).Validate(), ErrInvalidKeep)
 	assert.ErrorIs(t, newDump(false, 3).Validate(), ErrKeepNotUnique)
+}
+
+func TestValidateKeepSharedDestination(t *testing.T) {
+	newJob := func(name, path string, keep int, gzip bool) *Job {
+		job := NewJob(name, "mysql", testDBDsn, WithGzip(gzip))
+		job.Unique = true
+		job.Keep = keep
+		job.Storage.Local = []*local.Local{{Path: path}}
+
+		return job
+	}
+
+	validate := func(jobs ...*Job) error {
+		return (&Dump{MaxJobs: DefaultMaxConcurrentJobs, Jobs: jobs}).Validate()
+	}
+
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), newJob("b", "/backup/other.sql", 2, false)), "distinct file names")
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), newJob("b", "/other/db.sql", 2, false)), "distinct directories")
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, true), newJob("b", "/backup/db.sql", 2, false)), "gzip changes the file name")
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 0, false), newJob("b", "/backup/db.sql", 0, false)), "no rotation")
+
+	err := validate(newJob("a", "/backup/db.sql", 2, false), newJob("b", "/backup//db.sql", 0, false))
+	assert.ErrorIs(t, err, ErrKeepShared)
+	assert.ErrorContains(t, err, "a, b")
+
+	assert.ErrorIs(t, validate(newJob("a", "/backup/db.sql", 1, false), newJob("b", "/backup/db.sql", 3, false)), ErrKeepShared)
+
+	nonUnique := newJob("b", "/backup/db.sql", 0, false)
+	nonUnique.Unique = false
+	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), nonUnique), "non-unique dumps never match the rotation pattern")
+
+	sameJob := newJob("a", "/backup/db.sql", 2, false)
+	sameJob.Storage.Local = append(sameJob.Storage.Local, &local.Local{Path: "/backup/db.sql"})
+	assert.NoError(t, validate(sameJob), "one job listing a destination twice")
+
+	sftpJob := func(name, host string) *Job {
+		job := NewJob(name, "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 2
+		job.Storage.Sftp = []*sftp.Sftp{{SshHost: host, SshUser: "root", Path: "/backup/db.sql"}}
+
+		return job
+	}
+
+	assert.NoError(t, validate(sftpJob("a", "host1:22"), sftpJob("b", "host2:22")), "different hosts")
+	assert.ErrorIs(t, validate(sftpJob("a", "host1:22"), sftpJob("b", "host1:22")), ErrKeepShared)
+
+	s3Job := func(name, bucket string) *Job {
+		job := NewJob(name, "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 2
+		job.Storage.S3 = []*s3.S3{{Bucket: bucket, Key: "backup/db.sql"}}
+
+		return job
+	}
+
+	assert.NoError(t, validate(s3Job("a", "bucket1"), s3Job("b", "bucket2")), "different buckets")
+	assert.ErrorIs(t, validate(s3Job("a", "bucket1"), s3Job("b", "bucket1")), ErrKeepShared)
 }

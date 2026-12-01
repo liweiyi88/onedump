@@ -135,6 +135,25 @@ func (s3 *S3) Save(reader io.Reader, pathGenerator storage.PathGeneratorFunc) er
 	return nil
 }
 
+// Discard deletes a dump object that was written by an incomplete run.
+func (s3 *S3) Discard(key string) error {
+	_, err := s3.createClient().DeleteObject(context.Background(), &s3Client.DeleteObjectInput{
+		Bucket: aws.String(s3.Bucket),
+		Key:    aws.String(key),
+	})
+
+	if err != nil {
+		return fmt.Errorf("[s3] fail to delete incomplete dump, bucket: %s, key: %s, error: %w", s3.Bucket, key, err)
+	}
+
+	return nil
+}
+
+// RetentionNamespace identifies the objects that Rotate considers for this destination.
+func (s3 *S3) RetentionNamespace(gzip bool) string {
+	return "s3:" + s3.Bucket + "/" + filepath.Clean(fileutil.EnsureFileSuffix(s3.Key, gzip))
+}
+
 // Rotate deletes the oldest unique dump objects next to the configured key, keeping the newest `keep` objects.
 func (s3 *S3) Rotate(keep int, gzip bool) error {
 	return s3.rotate(context.Background(), s3.createClient(), keep, gzip)

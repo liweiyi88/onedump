@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/liweiyi88/onedump/notifier/slack"
+	"github.com/liweiyi88/onedump/storage"
 	"github.com/liweiyi88/onedump/storage/dropbox"
 	"github.com/liweiyi88/onedump/storage/gdrive"
 	"github.com/liweiyi88/onedump/storage/local"
@@ -23,6 +24,7 @@ var (
 	ErrMissingDBDriver = errors.New("databse driver is required")
 	ErrInvalidKeep     = errors.New("keep should not be negative")
 	ErrKeepNotUnique   = errors.New("keep requires unique to be true")
+	ErrKeepShared      = errors.New("keep cannot be used when another unique job writes to the same destination file name")
 )
 
 type Dump struct {
@@ -47,7 +49,77 @@ func (dump *Dump) Validate() error {
 		}
 	}
 
+	return errors.Join(errs, dump.validateRetentionNamespaces())
+}
+
+// Rotation matches files by destination and file name only, so it cannot tell jobs apart.
+// Reject a job with keep when another unique job writes the same file names to the same destination, as rotation would delete the other job's dumps.
+func (dump *Dump) validateRetentionNamespaces() error {
+	type owner struct {
+		jobs []string
+		keep bool
+	}
+
+	owners := make(map[string]*owner)
+	var order []string
+
+	for _, job := range dump.Jobs {
+		if job == nil || !job.Unique {
+			continue
+		}
+
+		for namespace := range job.retentionNamespaces() {
+			o, ok := owners[namespace]
+			if !ok {
+				o = &owner{}
+				owners[namespace] = o
+				order = append(order, namespace)
+			}
+
+			o.jobs = append(o.jobs, job.Name)
+			o.keep = o.keep || job.Keep > 0
+		}
+	}
+
+	var errs error
+	for _, namespace := range order {
+		o := owners[namespace]
+		if o.keep && len(o.jobs) > 1 {
+			errs = errors.Join(errs, fmt.Errorf("%w: jobs %s share %s", ErrKeepShared, strings.Join(o.jobs, ", "), namespace))
+		}
+	}
+
 	return errs
+}
+
+// The distinct retention namespaces of the job's storages that support rotation.
+func (job *Job) retentionNamespaces() map[string]struct{} {
+	var namespacers []storage.RetentionNamespacer
+
+	for _, s := range job.Storage.Local {
+		if s != nil {
+			namespacers = append(namespacers, s)
+		}
+	}
+
+	for _, s := range job.Storage.S3 {
+		if s != nil {
+			namespacers = append(namespacers, s)
+		}
+	}
+
+	for _, s := range job.Storage.Sftp {
+		if s != nil {
+			namespacers = append(namespacers, s)
+		}
+	}
+
+	namespaces := make(map[string]struct{}, len(namespacers))
+	for _, n := range namespacers {
+		namespaces[n.RetentionNamespace(job.Gzip)] = struct{}{}
+	}
+
+	return namespaces
 }
 
 type Job struct {

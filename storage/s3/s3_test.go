@@ -193,3 +193,11 @@ func TestRotate(t *testing.T) {
 		assert.Equal(t, []string{old}, client.deleted)
 	})
 }
+
+func TestRetentionNamespace(t *testing.T) {
+	base := &S3{Bucket: "bucket", Key: "backup/db.sql"}
+
+	assert.Equal(t, base.RetentionNamespace(true), (&S3{Bucket: "bucket", Key: "backup//db.sql.gz"}).RetentionNamespace(false))
+	assert.NotEqual(t, base.RetentionNamespace(false), (&S3{Bucket: "other", Key: "backup/db.sql"}).RetentionNamespace(false))
+	assert.NotEqual(t, base.RetentionNamespace(false), (&S3{Bucket: "bucket", Key: "backup/other.sql"}).RetentionNamespace(false))
+}
