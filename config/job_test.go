@@ -167,6 +167,18 @@ func TestValidateKeepSharedDestination(t *testing.T) {
 	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), literal("/backup/20240101000000-other.sql")), "another file name")
 	assert.NoError(t, validate(newJob("a", "/backup/db.sql", 2, false), literal("/backup/2024-db.sql")), "not a timestamp")
 
+	s3Key := func(name, key string, keep int) *Job {
+		job := NewJob(name, "mysql", testDBDsn)
+		job.Unique = keep > 0
+		job.Keep = keep
+		job.Storage.S3 = []*s3.S3{{Bucket: "bucket", Key: key}}
+
+		return job
+	}
+
+	assert.ErrorIs(t, validate(s3Key("a", "backup/db.sql", 2), s3Key("b", "backup/20240101000000-db.sql", 0)), ErrKeepMatchesFile)
+	assert.NoError(t, validate(s3Key("a", "backup/db.sql", 2), s3Key("b", "backup//20240101000000-db.sql", 0)), "S3 keys are not cleaned, so this is a different key")
+
 	sameJob := newJob("a", "/backup/db.sql", 2, false)
 	sameJob.Storage.Local = append(sameJob.Storage.Local, &local.Local{Path: "/backup/db.sql"})
 	assert.ErrorIs(t, validate(sameJob), ErrKeepDuplicate, "one job listing a destination twice")

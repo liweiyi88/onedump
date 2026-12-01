@@ -104,7 +104,7 @@ func (dump *Dump) validateRetentionNamespaces() error {
 			continue
 		}
 
-		for _, written := range job.retentionNamespaces() {
+		for _, written := range job.writtenNamespaces() {
 			for _, namespace := range order {
 				if owners[namespace].keep && namespaceMatchesDump(written, namespace) {
 					errs = errors.Join(errs, fmt.Errorf("%w: job %s writes %s", ErrKeepMatchesFile, job.Name, written))
@@ -139,6 +139,22 @@ func namespaceMatchesDump(written, namespace string) bool {
 
 // The retention namespaces of the job's storages that support rotation, one per storage.
 func (job *Job) retentionNamespaces() []string {
+	return job.namespaces(func(n storage.RetentionNamespacer) string { return n.RetentionNamespace(job.Gzip) })
+}
+
+// The locations that the job's storages write when the unique option is off. A path is written as is, so a storage that does not clean it
+// (S3) names the exact key, and the others fall back to their retention namespace.
+func (job *Job) writtenNamespaces() []string {
+	return job.namespaces(func(n storage.RetentionNamespacer) string {
+		if w, ok := n.(storage.WrittenNamespacer); ok {
+			return w.WrittenNamespace(job.Gzip)
+		}
+
+		return n.RetentionNamespace(job.Gzip)
+	})
+}
+
+func (job *Job) namespaces(namespace func(storage.RetentionNamespacer) string) []string {
 	var namespacers []storage.RetentionNamespacer
 
 	for _, s := range job.Storage.Local {
@@ -161,7 +177,7 @@ func (job *Job) retentionNamespaces() []string {
 
 	namespaces := make([]string, 0, len(namespacers))
 	for _, n := range namespacers {
-		namespaces = append(namespaces, n.RetentionNamespace(job.Gzip))
+		namespaces = append(namespaces, namespace(n))
 	}
 
 	return namespaces

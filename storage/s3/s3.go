@@ -173,6 +173,11 @@ func (s3 *S3) RetentionNamespace(gzip bool) string {
 	return "s3:" + s3.Bucket + "/" + prefix + target
 }
 
+// WrittenNamespace identifies the object that a save without the unique option writes. S3 keys are opaque strings, so the key is not cleaned.
+func (s3 *S3) WrittenNamespace(gzip bool) string {
+	return "s3:" + s3.Bucket + "/" + fileutil.EnsureFileSuffix(s3.Key, gzip)
+}
+
 // Rotate deletes the oldest unique dump objects next to the configured key, keeping the newest `keep` objects.
 func (s3 *S3) Rotate(keep int, gzip bool, written string) error {
 	return s3.rotate(context.Background(), s3.createClient(), keep, gzip, filepath.Base(written))

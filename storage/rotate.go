@@ -27,6 +27,12 @@ type RetentionNamespacer interface {
 	RetentionNamespace(gzip bool) string
 }
 
+// WrittenNamespacer is implemented by storages that write the configured name unchanged when the unique option is off, and that do not treat
+// differently spelled names as the same location (unlike a file system, which cleans the path). WrittenNamespace names that exact location.
+type WrittenNamespacer interface {
+	WrittenNamespace(gzip bool) string
+}
+
 // IsDumpName returns a function that reports whether a file name (without directory) was produced by the unique option for target.
 func IsDumpName(target string) func(name string) bool {
 	pattern := regexp.MustCompile(`^\d{14}-` + regexp.QuoteMeta(target) + `$`)
