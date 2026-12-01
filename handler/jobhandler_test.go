@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -378,4 +379,21 @@ func TestDiscardIncomplete(t *testing.T) {
 
 		assert.Equal(t, []string{"20240102000000-db.sql", "20240104000000-db.sql"}, names)
 	})
+}
+
+func TestStablePathGenerator(t *testing.T) {
+	job := config.NewJob("job", "mysql", testDBDsn)
+	job.Unique = true
+
+	var resolved string
+	generate := NewJobHandler(job).stablePathGenerator(&resolved)
+
+	first := generate("backup/db.sql")
+	assert.Equal(t, first, resolved)
+
+	// A retry after the timestamp second has changed must still use the first path.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 50*time.Millisecond)))
+
+	assert.Equal(t, first, generate("backup/db.sql"))
+	assert.NotEqual(t, first, fileutil.EnsureFileName("backup/db.sql", job.Gzip, job.Unique), "the unique name must have moved on")
 }

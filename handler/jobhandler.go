@@ -104,14 +104,7 @@ func (handler *JobHandler) save() error {
 			go func(i int) {
 				defer readWg.Done()
 
-				pathGenerator := func(filename string) string {
-					path := fileutil.EnsureFileName(filename, job.Gzip, job.Unique)
-					paths[i] = path
-
-					return path
-				}
-
-				e := storage.Save(readers[i], pathGenerator)
+				e := storage.Save(readers[i], handler.stablePathGenerator(&paths[i]))
 				if e != nil {
 					errCh <- e
 					return
@@ -146,6 +139,21 @@ func (handler *JobHandler) save() error {
 	}
 
 	return nil
+}
+
+// Returns a path generator that resolves the destination path on the first call and returns the same path on every later call.
+// A storage may retry its save (e.g. SFTP resumes an interrupted transfer), and a unique file name carries a timestamp, so a retry must not start a new file:
+// the earlier partial file would be left behind, and the resumed content would be appended to a file that lacks the beginning of the dump.
+func (handler *JobHandler) stablePathGenerator(resolved *string) storage.PathGeneratorFunc {
+	job := handler.Job
+
+	return func(filename string) string {
+		if *resolved == "" {
+			*resolved = fileutil.EnsureFileName(filename, job.Gzip, job.Unique)
+		}
+
+		return *resolved
+	}
 }
 
 // Delete the output of destinations that did not receive a complete dump, so it cannot take a retention slot from a good backup in a later run.
