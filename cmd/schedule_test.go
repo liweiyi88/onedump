@@ -35,7 +35,7 @@ func TestScheduleDumpDoesNotOverlapRuns(t *testing.T) {
 		return nil
 	}
 
-	interval := 200 * time.Millisecond
+	interval := 400 * time.Millisecond
 
 	scheduler := gocron.NewScheduler(time.UTC)
 	_, err := scheduleDump(scheduler, interval, dump)
@@ -50,10 +50,11 @@ func TestScheduleDumpDoesNotOverlapRuns(t *testing.T) {
 		t.Fatal("the first run did not start")
 	}
 
-	// Let a couple of ticks pass while the first run is in progress, then finish it shortly before the next tick.
+	// The first run started on a tick. Keep it blocked past the next tick, which must be dropped, then finish it halfway between two ticks
+	// so that neither a late tick nor an early check can fall on the boundary.
 	time.Sleep(interval + interval/2)
 	close(release)
-	time.Sleep(interval / 10)
+	time.Sleep(interval / 8)
 
 	assert.Equal(t, int32(1), runs.Load(), "a run that was due while the previous one was in progress must be skipped, not queued")
 
