@@ -119,3 +119,14 @@ func TestRetentionNamespace(t *testing.T) {
 	assert.Equal(t, (&Local{Path: "/backup/db.sql.gz"}).RetentionNamespace(false), (&Local{Path: "/backup/db.sql"}).RetentionNamespace(true))
 	assert.NotEqual(t, (&Local{Path: "/backup/db.sql"}).RetentionNamespace(false), (&Local{Path: "/backup/other.sql"}).RetentionNamespace(false))
 }
+
+func TestRetentionNamespaceResolvesRelativePaths(t *testing.T) {
+	wd, err := os.Getwd()
+	assert.NoError(t, err)
+
+	relative := (&Local{Path: filepath.Join("backups", "db.sql")}).RetentionNamespace(false)
+	absolute := (&Local{Path: filepath.Join(wd, "backups", "db.sql")}).RetentionNamespace(false)
+
+	assert.Equal(t, absolute, relative)
+	assert.NotEqual(t, absolute, (&Local{Path: filepath.Join(wd, "other", "db.sql")}).RetentionNamespace(false))
+}

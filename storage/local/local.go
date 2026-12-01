@@ -56,7 +56,14 @@ func (local *Local) Discard(path string) error {
 
 // RetentionNamespace identifies the files that Rotate considers for this destination.
 func (local *Local) RetentionNamespace(gzip bool) string {
-	return "local:" + filepath.Clean(fileutil.EnsureFileSuffix(local.Path, gzip))
+	path := fileutil.EnsureFileSuffix(local.Path, gzip)
+
+	// A relative path and the absolute path it resolves to name the same destination.
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+
+	return "local:" + filepath.Clean(path)
 }
 
 // Rotate deletes the oldest unique dump files in the destination directory, keeping the newest `keep` files.
