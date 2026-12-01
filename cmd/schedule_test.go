@@ -33,9 +33,9 @@ func TestScheduleDumpDoesNotOverlapRuns(t *testing.T) {
 	assert.NoError(t, err)
 
 	scheduler.StartAsync()
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(700 * time.Millisecond)
 	scheduler.Stop()
 
-	assert.GreaterOrEqual(t, runs.Load(), int32(1))
+	assert.GreaterOrEqual(t, runs.Load(), int32(2), "later runs must still happen once the previous run finished")
 	assert.Equal(t, int32(1), maxRunning.Load(), "a run must not start while the previous one is still in progress")
 }
