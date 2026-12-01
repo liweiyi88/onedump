@@ -149,18 +149,9 @@ func (s3 *S3) Discard(key string) error {
 	return nil
 }
 
-// RetentionNamespace identifies the objects that Rotate considers for this destination.
-func (s3 *S3) RetentionNamespace(gzip bool) string {
-	return "s3:" + s3.Bucket + "/" + filepath.Clean(fileutil.EnsureFileSuffix(s3.Key, gzip))
-}
-
-// Rotate deletes the oldest unique dump objects next to the configured key, keeping the newest `keep` objects.
-func (s3 *S3) Rotate(keep int, gzip bool) error {
-	return s3.rotate(context.Background(), s3.createClient(), keep, gzip)
-}
-
-func (s3 *S3) rotate(ctx context.Context, client rotateClient, keep int, gzip bool) error {
-	// Split the key the same way fileutil.EnsureFileName does when saving, so the listed prefix matches the keys that were written.
+// Split the key the same way fileutil.EnsureFileName does when saving, so the listed prefix matches the keys that were written.
+// The target is not cleaned, so a key that ends with a separator keeps an empty target and differs from the key without it.
+func (s3 *S3) rotationPrefixAndTarget(gzip bool) (string, string) {
 	dir, target := filepath.Split(fileutil.EnsureFileSuffix(s3.Key, gzip))
 
 	sep := string(filepath.Separator)
@@ -171,6 +162,25 @@ func (s3 *S3) rotate(ctx context.Context, client rotateClient, keep int, gzip bo
 	case !strings.HasSuffix(prefix, sep):
 		prefix += sep
 	}
+
+	return prefix, target
+}
+
+// RetentionNamespace identifies the objects that Rotate considers for this destination.
+func (s3 *S3) RetentionNamespace(gzip bool) string {
+	prefix, target := s3.rotationPrefixAndTarget(gzip)
+
+	return "s3:" + s3.Bucket + "/" + prefix + target
+}
+
+// Rotate deletes the oldest unique dump objects next to the configured key, keeping the newest `keep` objects.
+func (s3 *S3) Rotate(keep int, gzip bool) error {
+	return s3.rotate(context.Background(), s3.createClient(), keep, gzip)
+}
+
+func (s3 *S3) rotate(ctx context.Context, client rotateClient, keep int, gzip bool) error {
+	prefix, target := s3.rotationPrefixAndTarget(gzip)
+	sep := string(filepath.Separator)
 
 	paginator := s3Client.NewListObjectsV2Paginator(client, &s3Client.ListObjectsV2Input{
 		Bucket:    aws.String(s3.Bucket),

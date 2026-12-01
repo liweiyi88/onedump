@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -228,7 +229,10 @@ func remotePath(p string) string {
 
 // RetentionNamespace identifies the files that Rotate considers for this destination.
 func (sf *Sftp) RetentionNamespace(gzip bool) string {
-	return "sftp:" + sf.SshUser + "@" + dialer.Address(sf.SshHost) + ":" + path.Clean(remotePath(fileutil.EnsureFileSuffix(sf.Path, gzip)))
+	dir, target := path.Split(remotePath(fileutil.EnsureFileSuffix(sf.Path, gzip)))
+
+	// The target is not cleaned, as a path with a trailing slash writes into a directory of that name instead of next to it.
+	return "sftp:" + sf.SshUser + "@" + dialer.Address(sf.SshHost) + ":" + strings.TrimSuffix(path.Clean(dir), "/") + "/" + target
 }
 
 // Discard deletes a dump file that was written by an incomplete run.

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/liweiyi88/onedump/fileutil"
 	"github.com/liweiyi88/onedump/storage"
@@ -56,14 +57,18 @@ func (local *Local) Discard(path string) error {
 
 // RetentionNamespace identifies the files that Rotate considers for this destination.
 func (local *Local) RetentionNamespace(gzip bool) string {
-	path := fileutil.EnsureFileSuffix(local.Path, gzip)
+	dir, target := filepath.Split(fileutil.EnsureFileSuffix(local.Path, gzip))
 
 	// A relative path and the absolute path it resolves to name the same destination.
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
+	dir = filepath.Clean(dir)
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
 	}
 
-	return "local:" + filepath.Clean(path)
+	// The target is not cleaned, as a path with a trailing separator writes into a directory of that name instead of next to it.
+	sep := string(filepath.Separator)
+
+	return "local:" + strings.TrimSuffix(dir, sep) + sep + target
 }
 
 // Rotate deletes the oldest unique dump files in the destination directory, keeping the newest `keep` files.

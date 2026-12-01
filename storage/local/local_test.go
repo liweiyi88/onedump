@@ -118,6 +118,7 @@ func TestRetentionNamespace(t *testing.T) {
 	assert.NotEqual(t, (&Local{Path: "/backup/db.sql"}).RetentionNamespace(false), (&Local{Path: "/backup/db.sql"}).RetentionNamespace(true))
 	assert.Equal(t, (&Local{Path: "/backup/db.sql.gz"}).RetentionNamespace(false), (&Local{Path: "/backup/db.sql"}).RetentionNamespace(true))
 	assert.NotEqual(t, (&Local{Path: "/backup/db.sql"}).RetentionNamespace(false), (&Local{Path: "/backup/other.sql"}).RetentionNamespace(false))
+	assert.NotEqual(t, (&Local{Path: "/backup"}).RetentionNamespace(false), (&Local{Path: "/backup/"}).RetentionNamespace(false), "a trailing separator writes into a different directory")
 }
 
 func TestRetentionNamespaceResolvesRelativePaths(t *testing.T) {
