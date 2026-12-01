@@ -67,4 +67,10 @@ func TestAddress(t *testing.T) {
 	assert.Equal(t, "remote.com:22", Address("remote.com:22"))
 	assert.Equal(t, "remote.com:22", Address("Remote.COM"))
 	assert.Equal(t, "remote.com:2222", Address("remote.com:2222"))
+
+	assert.Equal(t, "[::1]:22", Address("::1"))
+	assert.Equal(t, "[::1]:22", Address("[::1]"))
+	assert.Equal(t, "[::1]:22", Address("[0:0:0:0:0:0:0:1]:22"))
+	assert.Equal(t, "[2001:db8::1]:2222", Address("[2001:0DB8:0:0:0:0:0:1]:2222"))
+	assert.Equal(t, "127.0.0.1:22", Address("127.0.0.1"))
 }

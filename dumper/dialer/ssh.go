@@ -32,9 +32,20 @@ func ensureHaveSSHPort(addr string) string {
 }
 
 // Address returns the canonical host:port form of an SSH host, so equivalent spellings of the same server compare equal.
-// A missing port defaults to 22 and host names are case-insensitive.
-func Address(host string) string {
-	return strings.ToLower(ensureHaveSSHPort(host))
+// A missing port defaults to 22, host names are case-insensitive and IP literals are written in their canonical form (e.g. [0:0:0:0:0:0:0:1] is [::1]).
+func Address(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		host, port = strings.TrimSuffix(strings.TrimPrefix(addr, "["), "]"), "22"
+	}
+
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	} else {
+		host = strings.ToLower(host)
+	}
+
+	return net.JoinHostPort(host, port)
 }
 
 func (s *Ssh) CreateSshClient() (*ssh.Client, error) {
