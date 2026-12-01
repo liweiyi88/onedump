@@ -89,7 +89,7 @@ func createProgressBar(maxBytes int64) *progressbar.ProgressBar {
 	return bar
 }
 
-func (sf *Sftp) write(reader io.Reader, pathGenerator storage.PathGeneratorFunc, offset int64) error {
+func (sf *Sftp) write(reader io.Reader, pathGenerator storage.PathGeneratorFunc, offset int64) (err error) {
 	maxBytes := int64(-1)
 
 	// Checking if reader is a file so we can set the size for progress bar
@@ -161,8 +161,13 @@ func (sf *Sftp) write(reader io.Reader, pathGenerator storage.PathGeneratorFunc,
 	}
 
 	defer func() {
-		if err := file.Close(); err != nil {
-			slog.Error("[sftp] fail to close sftp file", slog.Any("error", err))
+		if closeErr := file.Close(); closeErr != nil {
+			slog.Error("[sftp] fail to close sftp file", slog.Any("error", closeErr))
+
+			// The remote server may not have persisted the tail of the file, so the save must not be reported as successful.
+			if err == nil {
+				err = fmt.Errorf("[sftp] fail to close remote file %s: %v, %w", path, closeErr, ErrNonRetryable)
+			}
 		}
 	}()
 
