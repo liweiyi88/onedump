@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -146,6 +147,8 @@ func (sf *Sftp) write(reader io.Reader, pathGenerator storage.PathGeneratorFunc,
 		path = pathGenerator(sf.Path)
 	}
 
+	path = remotePath(path)
+
 	slog.Debug("[sftp] creating file via SFTP", slog.Any("path", path))
 
 	var file *sftpdialer.File
@@ -217,8 +220,38 @@ type rotateClient interface {
 	Remove(path string) error
 }
 
+// remotePath converts a path generated on this machine to the slash-separated form used by SFTP servers.
+// On Windows, fileutil.EnsureFileName produces backslash-separated paths that the server would treat as part of a file name.
+func remotePath(p string) string {
+	return filepath.ToSlash(p)
+}
+
+// RetentionNamespace identifies the files that Rotate considers for this destination.
+func (sf *Sftp) RetentionNamespace(gzip bool) string {
+	return "sftp:" + sf.SshUser + "@" + sf.SshHost + ":" + path.Clean(remotePath(fileutil.EnsureFileSuffix(sf.Path, gzip)))
+}
+
+// Discard deletes a dump file that was written by an incomplete run.
+func (sf *Sftp) Discard(file string) error {
+	return sf.withClient(func(client *sftpdialer.Client) error {
+		file = remotePath(file)
+
+		if err := client.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("[sftp] fail to delete incomplete dump file %s, error: %w", file, err)
+		}
+
+		return nil
+	})
+}
+
 // Rotate deletes the oldest unique dump files in the remote destination directory, keeping the newest `keep` files.
 func (sf *Sftp) Rotate(keep int, gzip bool) error {
+	return sf.withClient(func(client *sftpdialer.Client) error {
+		return sf.rotate(client, keep, gzip)
+	})
+}
+
+func (sf *Sftp) withClient(fn func(client *sftpdialer.Client) error) error {
 	conn, err := dialer.NewSsh(sf.SshHost, sf.SshKey, sf.SshUser).CreateSshClient()
 
 	if err != nil {
@@ -242,11 +275,11 @@ func (sf *Sftp) Rotate(keep int, gzip bool) error {
 		}
 	}()
 
-	return sf.rotate(client, keep, gzip)
+	return fn(client)
 }
 
 func (sf *Sftp) rotate(client rotateClient, keep int, gzip bool) error {
-	remote := fileutil.EnsureFileSuffix(sf.Path, gzip)
+	remote := remotePath(fileutil.EnsureFileSuffix(sf.Path, gzip))
 	dir, target := path.Split(remote)
 
 	listDir := path.Clean(dir)

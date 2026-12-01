@@ -2,9 +2,12 @@ package sftp
 
 import (
 	"os"
+	"path"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/liweiyi88/onedump/fileutil"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -84,4 +87,34 @@ func TestRotate(t *testing.T) {
 		assert.NoError(t, sf.rotate(client, 1, true))
 		assert.Len(t, client.removed, 2)
 	})
+}
+
+func TestRetentionNamespace(t *testing.T) {
+	base := &Sftp{SshHost: "host:22", SshUser: "root", Path: "/backup/db.sql"}
+
+	assert.Equal(t, base.RetentionNamespace(true), (&Sftp{SshHost: "host:22", SshUser: "root", Path: "/backup//db.sql.gz"}).RetentionNamespace(false))
+	assert.NotEqual(t, base.RetentionNamespace(false), (&Sftp{SshHost: "other:22", SshUser: "root", Path: "/backup/db.sql"}).RetentionNamespace(false))
+	assert.NotEqual(t, base.RetentionNamespace(false), (&Sftp{SshHost: "host:22", SshUser: "other", Path: "/backup/db.sql"}).RetentionNamespace(false))
+}
+
+func TestRemotePath(t *testing.T) {
+	assert.Equal(t, "backup/20240101000000-db.sql", remotePath(filepath.Join("backup", "20240101000000-db.sql")))
+	assert.Equal(t, "/var/backup/db.sql", remotePath("/var/backup/db.sql"))
+}
+
+// The path that Save writes to must be found by the listing in rotate, whatever the client OS separator is.
+func TestRotateFindsWrittenPath(t *testing.T) {
+	written := remotePath(fileutil.EnsureFileName("backup/dump.sql", false, true))
+	dir, name := path.Split(written)
+
+	assert.Equal(t, "backup/", dir)
+
+	client := &fakeRotateClient{files: []os.FileInfo{
+		fakeFileInfo{name: name},
+		fakeFileInfo{name: "20200101000000-dump.sql"},
+	}}
+
+	assert.NoError(t, (&Sftp{Path: "backup/dump.sql"}).rotate(client, 1, false))
+	assert.Equal(t, "backup", client.dir)
+	assert.Equal(t, []string{"backup/20200101000000-dump.sql"}, client.removed)
 }
