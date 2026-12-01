@@ -9,14 +9,16 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// A run that is due while the previous run is still in progress must be dropped, not queued to start as soon as the previous run ends.
 func TestScheduleDumpDoesNotOverlapRuns(t *testing.T) {
 	var running, maxRunning, runs atomic.Int32
 
-	dump := func() {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+
+	dump := func() error {
 		current := running.Add(1)
 		defer running.Add(-1)
-
-		runs.Add(1)
 
 		for {
 			previous := maxRunning.Load()
@@ -25,17 +27,36 @@ func TestScheduleDumpDoesNotOverlapRuns(t *testing.T) {
 			}
 		}
 
-		time.Sleep(150 * time.Millisecond)
+		if runs.Add(1) == 1 {
+			started <- struct{}{}
+			<-release
+		}
+
+		return nil
 	}
 
+	interval := 200 * time.Millisecond
+
 	scheduler := gocron.NewScheduler(time.UTC)
-	_, err := scheduleDump(scheduler, 20*time.Millisecond, dump)
+	_, err := scheduleDump(scheduler, interval, dump)
 	assert.NoError(t, err)
 
 	scheduler.StartAsync()
-	time.Sleep(700 * time.Millisecond)
-	scheduler.Stop()
+	defer scheduler.Stop()
 
-	assert.GreaterOrEqual(t, runs.Load(), int32(2), "later runs must still happen once the previous run finished")
-	assert.Equal(t, int32(1), maxRunning.Load(), "a run must not start while the previous one is still in progress")
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first run did not start")
+	}
+
+	// Let a couple of ticks pass while the first run is in progress, then finish it shortly before the next tick.
+	time.Sleep(interval + interval/2)
+	close(release)
+	time.Sleep(interval / 10)
+
+	assert.Equal(t, int32(1), runs.Load(), "a run that was due while the previous one was in progress must be skipped, not queued")
+
+	assert.Eventually(t, func() bool { return runs.Load() >= 2 }, 5*time.Second, 10*time.Millisecond, "scheduling resumes after the previous run finished")
+	assert.Equal(t, int32(1), maxRunning.Load())
 }
