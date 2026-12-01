@@ -79,7 +79,7 @@ func TestRotate(t *testing.T) {
 		assert.Equal(t, []string{"/var/backup/20240102000000-dump.sql.gz", "/var/backup/20240101000000-dump.sql.gz"}, client.removed)
 	})
 
-	t.Run("the public method takes the generated remote path", func(t *testing.T) {
+	t.Run("the cutoff name is taken from a generated remote path", func(t *testing.T) {
 		client := &fakeRotateClient{files: files}
 		sf := &Sftp{Path: "/var/backup/dump.sql"}
 
