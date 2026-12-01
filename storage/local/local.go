@@ -59,10 +59,15 @@ func (local *Local) Discard(path string) error {
 func (local *Local) RetentionNamespace(gzip bool) string {
 	dir, target := filepath.Split(fileutil.EnsureFileSuffix(local.Path, gzip))
 
-	// A relative path and the absolute path it resolves to name the same destination.
+	// A relative path and the absolute path it resolves to name the same destination, and so do a symlinked directory and its target.
+	// A directory that does not exist yet cannot be resolved, and keeps its absolute path.
 	dir = filepath.Clean(dir)
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
+
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
 	}
 
 	// The target is not cleaned, as a path with a trailing separator writes into a directory of that name instead of next to it.

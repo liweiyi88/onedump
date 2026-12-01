@@ -131,3 +131,20 @@ func TestRetentionNamespaceResolvesRelativePaths(t *testing.T) {
 	assert.Equal(t, absolute, relative)
 	assert.NotEqual(t, absolute, (&Local{Path: filepath.Join(wd, "other", "db.sql")}).RetentionNamespace(false))
 }
+
+func TestRetentionNamespaceResolvesSymlinkedDirectories(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	link := filepath.Join(root, "link")
+
+	assert.NoError(t, os.Mkdir(real, 0o700))
+
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	assert.Equal(t,
+		(&Local{Path: filepath.Join(real, "db.sql")}).RetentionNamespace(false),
+		(&Local{Path: filepath.Join(link, "db.sql")}).RetentionNamespace(false),
+	)
+}
