@@ -61,3 +61,10 @@ func TestParseSSHKey(t *testing.T) {
 	assert.NoError(err)
 	assert.Equal("f", string(key))
 }
+
+func TestAddress(t *testing.T) {
+	assert.Equal(t, "remote.com:22", Address("remote.com"))
+	assert.Equal(t, "remote.com:22", Address("remote.com:22"))
+	assert.Equal(t, "remote.com:22", Address("Remote.COM"))
+	assert.Equal(t, "remote.com:2222", Address("remote.com:2222"))
+}

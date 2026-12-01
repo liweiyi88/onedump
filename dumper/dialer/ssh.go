@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -28,6 +29,12 @@ func ensureHaveSSHPort(addr string) string {
 		return net.JoinHostPort(addr, "22")
 	}
 	return addr
+}
+
+// Address returns the canonical host:port form of an SSH host, so equivalent spellings of the same server compare equal.
+// A missing port defaults to 22 and host names are case-insensitive.
+func Address(host string) string {
+	return strings.ToLower(ensureHaveSSHPort(host))
 }
 
 func (s *Ssh) CreateSshClient() (*ssh.Client, error) {

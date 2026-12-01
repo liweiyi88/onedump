@@ -93,6 +93,9 @@ func TestRetentionNamespace(t *testing.T) {
 	base := &Sftp{SshHost: "host:22", SshUser: "root", Path: "/backup/db.sql"}
 
 	assert.Equal(t, base.RetentionNamespace(true), (&Sftp{SshHost: "host:22", SshUser: "root", Path: "/backup//db.sql.gz"}).RetentionNamespace(false))
+	assert.Equal(t, base.RetentionNamespace(false), (&Sftp{SshHost: "host", SshUser: "root", Path: "/backup/db.sql"}).RetentionNamespace(false), "the default port is 22")
+	assert.Equal(t, base.RetentionNamespace(false), (&Sftp{SshHost: "HOST:22", SshUser: "root", Path: "/backup/db.sql"}).RetentionNamespace(false), "host names are case-insensitive")
+	assert.NotEqual(t, base.RetentionNamespace(false), (&Sftp{SshHost: "host:2222", SshUser: "root", Path: "/backup/db.sql"}).RetentionNamespace(false))
 	assert.NotEqual(t, base.RetentionNamespace(false), (&Sftp{SshHost: "other:22", SshUser: "root", Path: "/backup/db.sql"}).RetentionNamespace(false))
 	assert.NotEqual(t, base.RetentionNamespace(false), (&Sftp{SshHost: "host:22", SshUser: "other", Path: "/backup/db.sql"}).RetentionNamespace(false))
 }

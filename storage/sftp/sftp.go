@@ -228,7 +228,7 @@ func remotePath(p string) string {
 
 // RetentionNamespace identifies the files that Rotate considers for this destination.
 func (sf *Sftp) RetentionNamespace(gzip bool) string {
-	return "sftp:" + sf.SshUser + "@" + sf.SshHost + ":" + path.Clean(remotePath(fileutil.EnsureFileSuffix(sf.Path, gzip)))
+	return "sftp:" + sf.SshUser + "@" + dialer.Address(sf.SshHost) + ":" + path.Clean(remotePath(fileutil.EnsureFileSuffix(sf.Path, gzip)))
 }
 
 // Discard deletes a dump file that was written by an incomplete run.
