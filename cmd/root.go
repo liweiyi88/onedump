@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -75,7 +76,7 @@ var RootCmd = &cobra.Command{
 			}
 
 			scheduler := gocron.NewScheduler(time.UTC)
-			job, err := scheduler.Every(d).Do(handler.NewDumpHandler(&oneDump).Do)
+			job, err := scheduleDump(scheduler, d, handler.NewDumpHandler(&oneDump).Do)
 			if err != nil {
 				return fmt.Errorf("failed to specify the job func, error: %v", err)
 			}
@@ -100,6 +101,29 @@ var RootCmd = &cobra.Command{
 			return jobErr
 		}
 	},
+}
+
+// Schedule the dump function at the given interval.
+// Runs must not overlap: a run that is still in progress writes the newest dump file, which an overlapping run's backup rotation could mistake for a completed one.
+// gocron's singleton mode does not drop a due run, it queues it to start as soon as the previous run ends, so the guard is done here instead.
+func scheduleDump(scheduler *gocron.Scheduler, interval time.Duration, dump func() error) (*gocron.Job, error) {
+	return scheduler.Every(interval).Do(skipWhileRunning(dump))
+}
+
+// Returns a function that skips the call when a previous call has not returned yet.
+func skipWhileRunning(fn func() error) func() error {
+	var running atomic.Bool
+
+	return func() error {
+		if !running.CompareAndSwap(false, true) {
+			slog.Warn("the previous run is still in progress, skipping this scheduled run")
+			return nil
+		}
+
+		defer running.Store(false)
+
+		return fn()
+	}
 }
 
 func Execute() {

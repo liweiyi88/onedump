@@ -22,6 +22,7 @@ jobs:
   dbdsn: user:password@tcp(127.0.0.1:3306)/dbname # dbdsn is required. you should replace, <user>, <password>, <127.0.0.1:3306> and <dbname> with your real db credentials
   gzip: true #optional, false by default
   unique: true #optional, false by default
+  keep: 7 #optional, 0 (disabled) by default. Keeps the newest 7 unique dumps per destination and deletes older ones. Requires unique: true. Supported by local, s3 and sftp storage. Must not share a destination file name with another unique job.
   options: #optional, database dump options, depends on different drivers.
   - --skip-comments
   - --no-create-info

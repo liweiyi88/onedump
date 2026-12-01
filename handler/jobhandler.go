@@ -73,11 +73,16 @@ func (handler *JobHandler) save() error {
 		// Use pipe to pass content from the database dump to different writer.
 		readers, writer, closer := storageReadWriteCloser(numberOfStorages, job.Gzip)
 
+		saved := make([]bool, numberOfStorages)
+		paths := make([]string, numberOfStorages)
+		dumpFailed := false
+
 		var dumpWg sync.WaitGroup
 		dumpWg.Add(1)
 		go func() {
 			err := dumper.Dump(writer)
 			if err != nil {
+				dumpFailed = true
 				errCh <- err
 			}
 
@@ -99,14 +104,13 @@ func (handler *JobHandler) save() error {
 			go func(i int) {
 				defer readWg.Done()
 
-				pathGenerator := func(filename string) string {
-					return fileutil.EnsureFileName(filename, job.Gzip, job.Unique)
-				}
-
-				e := storage.Save(readers[i], pathGenerator)
+				e := storage.Save(readers[i], handler.stablePathGenerator(&paths[i]))
 				if e != nil {
 					errCh <- e
+					return
 				}
+
+				saved[i] = true
 			}(i)
 		}
 
@@ -122,9 +126,102 @@ func (handler *JobHandler) save() error {
 			allErrors = append(allErrors, err)
 		}
 
+		// errCh is only closed after the dump and all saves have finished, so dumpFailed, saved and paths are safe to read here.
+		handler.discardIncomplete(dumpFailed, storages, saved, paths)
+
+		if err := handler.rotateSaved(dumpFailed, storages, saved, paths); err != nil {
+			allErrors = append(allErrors, err)
+		}
+
 		if len(allErrors) > 0 {
 			return errors.Join(allErrors...)
 		}
+	}
+
+	return nil
+}
+
+// Returns a path generator that resolves the destination path on the first call and returns the same path on every later call.
+// A storage may retry its save (e.g. SFTP resumes an interrupted transfer), and a unique file name carries a timestamp, so a retry must not start a new file:
+// the earlier partial file would be left behind, and the resumed content would be appended to a file that lacks the beginning of the dump.
+func (handler *JobHandler) stablePathGenerator(resolved *string) storage.PathGeneratorFunc {
+	job := handler.Job
+
+	return func(filename string) string {
+		if *resolved == "" {
+			*resolved = fileutil.EnsureFileName(filename, job.Gzip, job.Unique)
+		}
+
+		return *resolved
+	}
+}
+
+// Delete the output of destinations that did not receive a complete dump, so it cannot take a retention slot from a good backup in a later run.
+// Only done when rotation is enabled, as then every run writes a new unique file.
+func (handler *JobHandler) discardIncomplete(dumpFailed bool, storages []storage.Storage, saved []bool, paths []string) {
+	job := handler.Job
+
+	if job.Keep <= 0 {
+		return
+	}
+
+	for i, s := range storages {
+		if saved[i] && !dumpFailed {
+			continue
+		}
+
+		discarder, ok := s.(storage.Discarder)
+		if !ok || paths[i] == "" {
+			continue
+		}
+
+		if err := discarder.Discard(paths[i]); err != nil {
+			slog.Error("failed to delete the incomplete dump", slog.String("job", job.Name), slog.String("path", paths[i]), slog.Any("error", err))
+		}
+	}
+}
+
+// Rotate the storages that have saved the dump. Nothing is rotated when the dump failed, so a partial dump can never replace good backups.
+func (handler *JobHandler) rotateSaved(dumpFailed bool, storages []storage.Storage, saved []bool, paths []string) error {
+	if dumpFailed {
+		return nil
+	}
+
+	var errs error
+	for i, s := range storages {
+		if !saved[i] {
+			continue
+		}
+
+		if err := handler.rotate(s, paths[i]); err != nil {
+			errs = errors.Join(errs, err)
+		}
+	}
+
+	return errs
+}
+
+// Delete the oldest dumps from a storage after a successful save, when rotation is enabled.
+// written is the path of the dump that was just saved, and rotation never touches anything newer than it.
+func (handler *JobHandler) rotate(s storage.Storage, written string) error {
+	job := handler.Job
+
+	if job.Keep <= 0 {
+		return nil
+	}
+
+	rotator, ok := s.(storage.Rotator)
+	if !ok {
+		slog.Warn("backup rotation is not supported by this storage, skipping", slog.String("job", job.Name), slog.String("storage", fmt.Sprintf("%T", s)))
+		return nil
+	}
+
+	if written == "" {
+		return nil
+	}
+
+	if err := rotator.Rotate(job.Keep, job.Gzip, written); err != nil {
+		return fmt.Errorf("failed to rotate dumps: %w", err)
 	}
 
 	return nil

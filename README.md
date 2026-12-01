@@ -274,6 +274,21 @@ Run onedump with cron mode by passing cron experssions.
 $ onedump -f /path/to/config.yaml -c 21h
 ```
 
+### Backup rotation
+Set `keep` on a job to only retain the newest `n` dumps in each destination and delete older ones after a successful save. It requires `unique: true`, as each run then writes a new timestamped file (e.g. `20240101000000-mydb.sql`, or `.sql.gz` when `gzip: true`) next to the configured path. Only files that match that naming pattern for the configured file name are ever deleted. `keep` is disabled by default (`0`), and is currently supported by local, S3 and SFTP storage (Google Drive and Dropbox destinations are skipped with a warning). Nothing is rotated when the dump itself fails or saving to that destination fails, and the incomplete file of a failed run is deleted from local, S3 and SFTP destinations so it does not count toward `keep`. This cleanup is best effort: if the delete itself fails (for example because of a permission or network error) the failure is logged and the leftover file can still count toward `keep` in a later run. Jobs that use `keep` must not share a destination file name with another `unique` job, must not share a directory with a job that is not `unique` and writes a file named like a dump (`<14 digits>-<file name>`), and must not list the same local, S3 or SFTP destination more than once (config validation rejects all three), as rotation cannot tell their dumps apart. Rotation leaves alone any dump dated after the one that was just saved, and in cron mode a run that is due while the previous run is still in progress is skipped. Rotation does not coordinate separate `onedump` processes: if two processes save to the same local or SFTP destination at the same time, a file that one of them is still writing counts toward `keep` in the other's rotation, so completed backups can be deleted, and they are lost if the unfinished run then fails. Run only one `onedump` process per rotated destination (S3 objects only become visible once the upload has completed). Rotation also identifies dumps by file name only, so only principals you trust should be able to create files in a rotated destination: someone who can create (but not delete) files there can plant names that take `keep` slots and make rotation delete real backups. In versioned S3 buckets, deleting an object only adds a delete marker, so use a bucket lifecycle rule to expire noncurrent versions.
+
+```
+jobs:
+- name: local-dump
+  dbdriver: mysql
+  dbdsn: root@tcp(127.0.0.1)/test_local
+  unique: true
+  keep: 7
+  storage:
+    local:
+      - path: /Users/jack/Desktop/mydb.sql
+```
+
 ## The native MySQL dumper
 
 The MySQL native dumper provides a user experience similar to `mysqldump`. However, it doesn't implement all the features of `mysqldump`. It is suitable for most basic use cases but has some limitations:

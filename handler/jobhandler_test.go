@@ -2,15 +2,19 @@ package handler
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/liweiyi88/onedump/config"
 	"github.com/liweiyi88/onedump/dumper"
 	"github.com/liweiyi88/onedump/fileutil"
+	"github.com/liweiyi88/onedump/storage"
 	"github.com/liweiyi88/onedump/storage/dropbox"
 	"github.com/liweiyi88/onedump/storage/gdrive"
 	"github.com/liweiyi88/onedump/storage/local"
@@ -186,4 +190,224 @@ func TestGetDumper(t *testing.T) {
 	if _, ok := r.(*dumper.PgDump); !ok {
 		t.Errorf("expect ssh dumper, but got type: %T", r)
 	}
+}
+
+type fakeRotateStorage struct {
+	keep    int
+	gzip    bool
+	calls   int
+	written string
+	rotateE error
+}
+
+func (f *fakeRotateStorage) Save(reader io.Reader, pathGenerator storage.PathGeneratorFunc) error {
+	return nil
+}
+
+func (f *fakeRotateStorage) Rotate(keep int, gzip bool, written string) error {
+	f.calls++
+	f.written = written
+	f.keep = keep
+	f.gzip = gzip
+	return f.rotateE
+}
+
+func TestRotate(t *testing.T) {
+	t.Run("disabled by default", func(t *testing.T) {
+		s := &fakeRotateStorage{}
+		job := config.NewJob("job", "mysql", testDBDsn)
+
+		assert.NoError(t, NewJobHandler(job).rotate(s, "20240101000000-db.sql"))
+		assert.Equal(t, 0, s.calls)
+	})
+
+	t.Run("rotates with the job settings", func(t *testing.T) {
+		s := &fakeRotateStorage{}
+		job := config.NewJob("job", "mysql", testDBDsn, config.WithGzip(true))
+		job.Unique = true
+		job.Keep = 3
+
+		assert.NoError(t, NewJobHandler(job).rotate(s, "20240101000000-db.sql"))
+		assert.Equal(t, 1, s.calls)
+		assert.Equal(t, 3, s.keep)
+		assert.True(t, s.gzip)
+		assert.Equal(t, "20240101000000-db.sql", s.written)
+	})
+
+	t.Run("does not rotate without the path of the saved dump", func(t *testing.T) {
+		s := &fakeRotateStorage{}
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 3
+
+		assert.NoError(t, NewJobHandler(job).rotate(s, ""))
+		assert.Equal(t, 0, s.calls)
+	})
+
+	t.Run("returns rotation errors", func(t *testing.T) {
+		s := &fakeRotateStorage{rotateE: errors.New("boom")}
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 1
+
+		assert.ErrorContains(t, NewJobHandler(job).rotate(s, "20240101000000-db.sql"), "boom")
+	})
+
+	t.Run("skips storages that do not support rotation", func(t *testing.T) {
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 1
+
+		assert.NoError(t, NewJobHandler(job).rotate(&gdrive.GDrive{}, "20240101000000-db.sql"))
+	})
+}
+
+func TestRotateSaved(t *testing.T) {
+	newJob := func() *config.Job {
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = 2
+
+		return job
+	}
+
+	t.Run("rotates only storages that saved", func(t *testing.T) {
+		saved, failed := &fakeRotateStorage{}, &fakeRotateStorage{}
+
+		err := NewJobHandler(newJob()).rotateSaved(false, []storage.Storage{saved, failed}, []bool{true, false}, []string{"saved", "failed"})
+
+		assert.NoError(t, err)
+		assert.Equal(t, 1, saved.calls)
+		assert.Equal(t, "saved", saved.written)
+		assert.Equal(t, 0, failed.calls)
+	})
+
+	t.Run("does not rotate when the dump failed", func(t *testing.T) {
+		s := &fakeRotateStorage{}
+
+		err := NewJobHandler(newJob()).rotateSaved(true, []storage.Storage{s}, []bool{true}, []string{"a"})
+
+		assert.NoError(t, err)
+		assert.Equal(t, 0, s.calls)
+	})
+
+	t.Run("collects rotation errors", func(t *testing.T) {
+		s := &fakeRotateStorage{rotateE: errors.New("boom")}
+
+		err := NewJobHandler(newJob()).rotateSaved(false, []storage.Storage{s}, []bool{true}, []string{"a"})
+
+		assert.ErrorContains(t, err, "boom")
+	})
+}
+
+type fakeDiscardStorage struct {
+	fakeRotateStorage
+	discarded []string
+	discardE  error
+}
+
+func (f *fakeDiscardStorage) Discard(path string) error {
+	f.discarded = append(f.discarded, path)
+	return f.discardE
+}
+
+func TestDiscardIncomplete(t *testing.T) {
+	newJob := func(keep int) *config.Job {
+		job := config.NewJob("job", "mysql", testDBDsn)
+		job.Unique = true
+		job.Keep = keep
+
+		return job
+	}
+
+	t.Run("discards the file when the dump failed", func(t *testing.T) {
+		s := &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(true, []storage.Storage{s}, []bool{true}, []string{"a/20240101000000-db.sql"})
+
+		assert.Equal(t, []string{"a/20240101000000-db.sql"}, s.discarded)
+	})
+
+	t.Run("discards only the storages that failed to save", func(t *testing.T) {
+		ok, failed := &fakeDiscardStorage{}, &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(false, []storage.Storage{ok, failed}, []bool{true, false}, []string{"ok", "failed"})
+
+		assert.Empty(t, ok.discarded)
+		assert.Equal(t, []string{"failed"}, failed.discarded)
+	})
+
+	t.Run("keeps files of a successful run", func(t *testing.T) {
+		s := &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(false, []storage.Storage{s}, []bool{true}, []string{"a"})
+
+		assert.Empty(t, s.discarded)
+	})
+
+	t.Run("does nothing when rotation is disabled", func(t *testing.T) {
+		s := &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(0)).discardIncomplete(true, []storage.Storage{s}, []bool{false}, []string{"a"})
+
+		assert.Empty(t, s.discarded)
+	})
+
+	t.Run("skips storages without a generated path or discard support", func(t *testing.T) {
+		s := &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(true, []storage.Storage{s, &fakeRotateStorage{}}, []bool{false, false}, []string{"", "b"})
+
+		assert.Empty(t, s.discarded)
+	})
+
+	t.Run("keeps going when a discard fails", func(t *testing.T) {
+		first, second := &fakeDiscardStorage{discardE: errors.New("boom")}, &fakeDiscardStorage{}
+
+		NewJobHandler(newJob(2)).discardIncomplete(true, []storage.Storage{first, second}, []bool{true, true}, []string{"a", "b"})
+
+		assert.Equal(t, []string{"b"}, second.discarded)
+	})
+
+	t.Run("a discarded failed dump does not displace good backups", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, name := range []string{"20240101000000-db.sql", "20240102000000-db.sql", "20240103000000-db.sql"} {
+			assert.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("dump"), 0o600))
+		}
+
+		l := &local.Local{Path: filepath.Join(dir, "db.sql")}
+		job := newJob(2)
+
+		// The Jan 3 dump failed and its partial file is discarded, then the Jan 4 run succeeds and rotates.
+		NewJobHandler(job).discardIncomplete(true, []storage.Storage{l}, []bool{true}, []string{filepath.Join(dir, "20240103000000-db.sql")})
+		assert.NoError(t, os.WriteFile(filepath.Join(dir, "20240104000000-db.sql"), []byte("dump"), 0o600))
+		assert.NoError(t, l.Rotate(job.Keep, false, filepath.Join(dir, "20240104000000-db.sql")))
+
+		entries, err := os.ReadDir(dir)
+		assert.NoError(t, err)
+
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+
+		assert.Equal(t, []string{"20240102000000-db.sql", "20240104000000-db.sql"}, names)
+	})
+}
+
+func TestStablePathGenerator(t *testing.T) {
+	job := config.NewJob("job", "mysql", testDBDsn)
+	job.Unique = true
+
+	var resolved string
+	generate := NewJobHandler(job).stablePathGenerator(&resolved)
+
+	first := generate("backup/db.sql")
+	assert.Equal(t, first, resolved)
+
+	// A retry after the timestamp second has changed must still use the first path.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 50*time.Millisecond)))
+
+	assert.Equal(t, first, generate("backup/db.sql"))
+	assert.NotEqual(t, first, fileutil.EnsureFileName("backup/db.sql", job.Gzip, job.Unique), "the unique name must have moved on")
 }
