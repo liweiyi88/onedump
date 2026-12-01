@@ -75,7 +75,7 @@ var RootCmd = &cobra.Command{
 			}
 
 			scheduler := gocron.NewScheduler(time.UTC)
-			job, err := scheduler.Every(d).Do(handler.NewDumpHandler(&oneDump).Do)
+			job, err := scheduleDump(scheduler, d, handler.NewDumpHandler(&oneDump).Do)
 			if err != nil {
 				return fmt.Errorf("failed to specify the job func, error: %v", err)
 			}
@@ -100,6 +100,13 @@ var RootCmd = &cobra.Command{
 			return jobErr
 		}
 	},
+}
+
+// Schedule the dump function at the given interval.
+// Runs must not overlap: a run that is still in progress writes the newest dump file, which an overlapping run's backup rotation could mistake for a completed one.
+// With singleton mode a run that is due while the previous one is still going is skipped.
+func scheduleDump(scheduler *gocron.Scheduler, interval time.Duration, dump any) (*gocron.Job, error) {
+	return scheduler.Every(interval).SingletonMode().Do(dump)
 }
 
 func Execute() {
