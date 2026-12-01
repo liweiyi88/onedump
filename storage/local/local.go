@@ -49,9 +49,8 @@ func (local *Local) Save(reader io.Reader, pathGenerator storage.PathGeneratorFu
 func (local *Local) Rotate(keep int, gzip bool) error {
 	dir, target := filepath.Split(fileutil.EnsureFileSuffix(local.Path, gzip))
 
-	if dir == "" {
-		dir = "."
-	}
+	// Clean the directory like filepath.Join does when Save builds the path, so both resolve to the same directory.
+	dir = filepath.Clean(dir)
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {

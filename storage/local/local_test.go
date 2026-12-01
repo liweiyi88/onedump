@@ -86,6 +86,14 @@ func TestRotate(t *testing.T) {
 		assert.ElementsMatch(t, append([]string{"20240103000000-mydb.sql.gz"}, unrelated...), remaining(t, dir))
 	})
 
+	t.Run("path that only resolves after cleaning", func(t *testing.T) {
+		dir, l := setup(t)
+		l.Path = dir + string(filepath.Separator) + "missing" + string(filepath.Separator) + ".." + string(filepath.Separator) + "mydb.sql"
+
+		assert.NoError(t, l.Rotate(1, true))
+		assert.ElementsMatch(t, append([]string{"20240103000000-mydb.sql.gz"}, unrelated...), remaining(t, dir))
+	})
+
 	t.Run("missing directory", func(t *testing.T) {
 		l := &Local{Path: filepath.Join(t.TempDir(), "missing", "mydb.sql")}
 		assert.Error(t, l.Rotate(1, true))
